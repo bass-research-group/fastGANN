@@ -1,0 +1,62 @@
+"""Search SIFT1M with the index files that build made, and write the recall–QPS curve."""
+
+import sys
+
+import fastgann
+
+import sift_files as sift
+
+
+def main():
+    out_of_core = sys.argv[1:] == ["out-of-core"]
+    if len(sys.argv) != 1 and not out_of_core:
+        print(f"Usage: {sys.argv[0]} [out-of-core]", file=sys.stderr)
+        return 1
+
+    queries = fastgann.read_vectors(sift.query_path)
+    truth = fastgann.read_groundtruth(sift.truth_path)
+    shard = fastgann.Shard(sift.base(), sift.graph_path(), sift.codebook_path())
+    load_params = fastgann.LoadParams()
+    if out_of_core:
+        shard.cache_rank = sift.cache_rank_path()
+        load_params.placement = fastgann.Placement.OutOfCore  # keep raw vectors and lists in host memory
+        load_params.cache.cache_gib = 4.0                     # GiB for the GPU cache, or fastgann.MAX_CACHE
+        load_params.cache.miss = fastgann.CacheMiss.Direct    # read a cache miss when scoring the node
+        load_params.cache.rank = sift.cache_rank_params()     # the rule the saved rank was built with
+
+    print(f"Loading {shard.graph} and {shard.codebook}")
+    index = fastgann.Index.load([shard], load_params)
+    if queries.shape[1] != index.dim:
+        raise RuntimeError("Query and base dimensions differ")
+    placement = "out-of-core" if index.placement() == fastgann.Placement.OutOfCore else "in memory"
+    print(f"Placement: {placement}")
+
+    k = 100  # results per query
+    beams = [100, 128, 256, 384, 512, 640, 768, 896, 1024]
+    try:
+        csv = open(sift.csv_path, "w", encoding="utf-8")
+    except OSError as error:
+        raise RuntimeError(f"Cannot write {sift.csv_path}") from error
+    with csv:
+        csv.write("k,beam,recall,qps\n")
+        for beam in beams:
+            params = fastgann.SearchParams()
+            params.k = k         # results per query
+            params.beam = beam   # beam size, at least k
+            params.warmup = 2    # untimed searches first
+            params.repeat = 3    # timed searches, with the median in stats.seconds
+            ids, dists, stats = index.search(queries, params)
+            recall = fastgann.recall(ids, truth)
+            qps = len(queries) / stats.seconds
+            print(f"beam {beam:4d}  recall {recall:.2f}%  {qps:.0f} QPS")
+            csv.write(f"{k:d},{beam:d},{recall:.4f},{qps:.1f}\n")
+    print(f"Wrote {sift.csv_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as error:
+        print(f"search: {error}", file=sys.stderr)
+        sys.exit(1)

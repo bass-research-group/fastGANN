@@ -1,0 +1,9 @@
+--- a/symqglib/qg/qg_scanner.hpp
++++ b/symqglib/qg/qg_scanner.hpp
+@@ -135,5 +135,5 @@
+         }
+ #else
+-        for (size_t i = 0; i < D; ++i) {
++        for (size_t i = 0; i < degree_bound_; ++i) {
+             result_float[i] = static_cast<float>((static_cast<int>(result[i]) << 1) - sumq);
+         }

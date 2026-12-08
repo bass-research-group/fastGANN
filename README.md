@@ -1,89 +1,174 @@
-# fastGANN
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/fastgann-logo-dark.svg">
+    <img src="assets/fastgann-logo-light.svg" alt="fastGANN" width="440">
+  </picture>
+</p>
 
-fastGANN is an accuracy- and hardware-aware graph-based approximate nearest neighbor search (ANNS) system designed for efficient search on GPUs. The project builds on our [prior work](https://openreview.net/forum?id=FiMBPm5JxL) published at the VecDB 2026 workshop.
+# fastGANN: Ultra-fast GPU Graph ANNS
 
-🚧 This project is under active development. The current branch includes ParlayANN, SymphonyQG (our CPU port with multithreading support), CAGRA, and Jasper baselines, benchmarking scripts, and dataset preparation tools.
+[![arXiv](https://img.shields.io/badge/System_Paper-arXiv-blue.svg)](https://arxiv.org/abs/2612.03007) [![Workshop](https://img.shields.io/badge/Workshop_Paper-VecDB_Workshop_2026-blue.svg)](https://openreview.net/forum?id=FiMBPm5JxL)
 
-![Recall@100 vs. QPS of CAGRA, PathWeaver, GPU SymphonyQG, and FastGANN on six datasets](docs/figures/workshop_fig8.png)
+fastGANN is an ultra-fast approximate nearest neighbor search (ANNS) system on GPUs.
 
-*Figure 8 of the VecDB 2026 workshop paper: Recall@100 vs. QPS of CAGRA, PathWeaver, GPU SymphonyQG (our GPU port of SymphonyQG), and fastGANN on SIFT, Deep1M, Deep10M, GIST, OpenAI, and MSTuring. fastGANN is able to achieve consistent speedup over existing baselines.*
+## Why fastGANN?
 
-## Baselines
+- **Ultra-fast search.** fastGANN is 6.5× faster than cuVS/CAGRA at 95% recall@100 across various million-scale datasets (SIFT, DEEP, GIST, etc.) on an L40S GPU.
+- **Billion-scale beyond GPU memory.** fastGANN supports out-of-core and multi-GPU search, and achieves >1M search throughput at 95% recall@100 for billion-scale SIFT1B and DEEP1B datasets using four H200 GPUs.
+- **No per-dataset tuning.** fastGANN adjusts its runtime parameters (pruning aggressiveness and speculation width) during each search, reaching near-static-optimal performance without manual tuning.
+- **The whole pipeline in one library.** Graph, codebook and cache-rank construction alongside search, with C++ and Python APIs.
 
-Baselines include pinned upstream submodules and our parallel CPU port of SymphonyQG, with benchmark programs for the paper's configurations.
+## Quick start
 
-| baseline | source | pinned commit | bench |
+The [SIFT1M walkthrough](examples/README.md) covers the C++ and Python examples from downloading the dataset to plotting recall against QPS.
+
+### Compilation
+
+For C++, clone the repository and build it with CMake.
+
+```bash
+git clone --recursive https://github.com/bass-research-group/fastGANN.git fastGANN
+cd fastGANN
+cmake -B build
+cmake --build build -j8
+```
+
+For Python, install the package from the repository root.
+
+```bash
+pip install .
+```
+
+The first build compiles the kernels for the detected GPU and takes about 10 minutes.
+
+### Run the SIFT1M example
+
+Start from the repository root, download the dataset.
+
+```bash
+cd examples
+./download_sift.sh        # SIFT1M into examples/sift/
+```
+
+Run the C++ example after compiling.
+
+```bash
+../build/examples/build   # build or reuse the graph and codebook; add out-of-core to build the cache rank too
+../build/examples/search  # search at 9 beam sizes and write sift/sift.csv (add out-of-core for out-of-core placement)
+```
+
+Run the Python example after installing the package.
+
+```bash
+python3 python/build.py
+python3 python/search.py
+```
+
+Collect the QPS and plot them into the recall-QPS curve.
+
+```
+python3 plot.py             # optional: the recall–QPS curve, sift/sift.png
+```
+
+## The pipeline
+
+| Stage | What it does | API | Output |
 |---|---|---|---|
-| ParlayANN (CPU) | `benchmark/parlayann/ParlayANN` (cmuparlay/ParlayANN) | a48c6a3 | `benchmark/parlayann/bench_parlayann.cc`: ParlayANN's `qsearchAll` on a fixed-degree graph |
-| SymphonyQG parallel (CPU) | `benchmark/symphonyqg-parallel` (local port) | — | `benchmark/symphonyqg-parallel/symqg_parallel.cpp`: L2 FastScan codebook search with OpenMP query parallelism |
-| CAGRA (GPU) | `benchmark/cagra/cuvs` (rapidsai/cuvs) | 0c3d007 (26.08 dev, 2026-06-02) | `benchmark/cagra/bench_cagra.cu`: cuVS CAGRA on an external graph |
-| Jasper (GPU) | `benchmark/jasper/jasper` (saltsystemslab/jasper) | a0173f4 | Jasper's own `run_query` |
+| Graph | Builds a fixed-degree graph for L2 search with SymphonyQG's builder on the CPU | `build_graph(vectors, path, params)` | `.graph` |
+| Codebook | Quantizes the base vectors into RaBitQ or TurboQuant codes | `build_codebook(vectors, path, params)` | `.codebook` |
+| Cache rank | Orders the nodes an out-of-core GPU cache holds first; out-of-core only | `build_cache_rank(vectors, graph, path, params)` | `.hubrank` |
+| Load | Places each shard on its GPU, in memory or out-of-core | `Index::load(shards, params)` | `Index` |
+| Search | Searches a batch of queries for the `k` nearest neighbors per query | `index.search(queries, nq, params, ids, dists)` | IDs and distances |
+| Evaluate | Reads the queries and ground truth, and computes Recall@k | `read_vectors`, `read_groundtruth`, `recall` | Recall@k in percent |
 
-### Build
+Save the graph, codebook and cache rank for reuse. A fixed-degree graph file starts with a `uint32` node count and a `uint32` degree, followed by node count × degree `uint32` neighbor IDs. Keep the graph, base vectors and codebook in the same node order. A load without a saved codebook builds one using `LoadParams::codebook`. An out-of-core shard builds a cache rank using `LoadParams::cache.rank` when no saved rank is supplied.
 
-```bash
-git submodule update --init --recursive
-bash benchmark/build_all.sh
+## Parameters
+
+The C++ and Python APIs use the same parameter defaults.
+
+`GraphParams` (`build_graph`)
+
+| Field | Default | Description |
+|---|---|---|
+| `degree` | 32 | out-degree of every node, a multiple of 32 |
+| `ef` | 400 | candidates kept per node while it searches for neighbors |
+| `iterations` | 3 | refinement passes over all nodes, at least 2 |
+| `threads` | 0 | CPU threads, 0 for all |
+
+`CodebookParams` (`build_codebook`, or a load without a saved codebook)
+
+| Field | Default | Description |
+|---|---|---|
+| `quantizer` | `RaBitQ` | `RaBitQ` or `TurboQuant` |
+| `bits` | 0 | 0 for auto; else RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6 |
+| `metric` | `L2` | `L2` or `InnerProduct` (RaBitQ only) |
+
+`CacheRankParams` (`build_cache_rank`, and `LoadParams::cache.rank`)
+
+| Field | Default | Description |
+|---|---|---|
+| `method` | `HopDegreePath` | `HopDegreePath` ranks reachable nodes first. `InDegree` ranks by decreasing in-degree. Lower node IDs break ties. |
+| `hops` | 4 | `HopDegreePath`: nodes within this many hops of the entry point rank first, 1 to 8 |
+| `in_degree` | 0 | `HopDegreePath`: nodes with at least this in-degree rank next, 0 for twice the graph degree |
+| `path_steps` | 2 | In `HopDegreePath`, the length of the walks counted into each node, 1 to 8. Walks use the first half of each node’s neighbor list. |
+
+`LoadParams` (`Index::load`)
+
+| Field | Default | Description |
+|---|---|---|
+| `devices` | empty list | An empty list selects all visible GPUs. Shard i runs on `devices[i % devices.size()]`. |
+| `placement` | `InMemory` | `InMemory` or `OutOfCore`; a shard that does not fit in GPU memory loads out-of-core anyway |
+| `cache.cache_gib` | `MAX_CACHE` | Positive size in GiB for cached raw vectors and adjacency lists. `MAX_CACHE` uses the memory left after codes, cache metadata and search buffers, keeping 512 MiB free. |
+| `cache.miss` | `Direct` | `Direct` reads an uncached vector when its node is scored. `Delayed` uses the quantized estimate first and reads the vector and adjacency list when the node is expanded. `Delayed` requires `k ≤ 128` and at most 2³⁰ nodes per shard. |
+| `cache.rank` | defaults above | the cache rank's rule; a saved rank must follow the same rule |
+| `codebook` | defaults above | used only for a shard without a saved codebook |
+| `theta_trace` | false | Print the theta planner’s choices at each search. |
+| `cache_trace` | false | Print the cache size and, at each search, the cache counters. |
+
+`SearchParams` (`Index::search`)
+
+| Field | Default | Description |
+|---|---|---|
+| `k` | 10 | results per query, 1 ≤ k ≤ beam |
+| `beam` | 64 | beam size; a wider beam raises recall and search time |
+| `warmup` | 0 | timing only: untimed launches before the timed ones |
+| `repeat` | 1 | timing only: timed launches; the reported time is their median |
+
+## Use fastGANN in your own project
+
+With `fastGANN/` beside your project's `CMakeLists.txt`, include `<fastgann/fastgann.hpp>` in `main.cpp` and link `fastgann`:
+
+```cmake
+cmake_minimum_required(VERSION 3.24)
+project(my_app LANGUAGES CXX)   # fastGANN enables CUDA; if you enable it too, set CMAKE_CUDA_ARCHITECTURES
+add_subdirectory(fastGANN)
+add_executable(my_app main.cpp)
+target_link_libraries(my_app PRIVATE fastgann)
 ```
 
-Defaults: `g++-12`, CUDA 13.1, and the `cuvs` Conda environment. Override with `CXX`, `CUDA_HOME`, or `CUVS_ENV`.
-An optional argument selects CAGRA's CUDA architecture, e.g. `bash benchmark/build_all.sh 90` (default 89).
+## Citation
 
-cuVS fetches rapids-cmake, raft and rmm from their `main` branches, which no longer build with 0c3d007.
-`build_cuvs.sh` pins them to the commits of the paper's build: rapids-cmake 1e88d0d, raft 0903417, rmm 4d354f6.
+If you use fastGANN in your research, please cite our papers:
 
-## Dataset Preparation
-
-`preprocessing/prepare_msturing1m.sh` downloads big-ann-benchmarks' MS Turing 1M subset (about 520 MB) into
-`dataset/msturing1m/` and writes:
-
-| file | contents |
-|---|---|
-| `msturing1m_{base,query}.fvecs`, `msturing1m_groundtruth.ivecs` | 1M base, 100K queries, top-100 ids |
-| `symqg32.index` | upstream SymphonyQG index, degree 32, EF 400, 3 iterations, FastScan codebook |
-| `symqg32.graph.bin` | that index's graph (`uint32 n, degree`, then the neighbor ids), read by ParlayANN, CAGRA and Jasper |
-| `symqg32.jasper` | the same graph and entry point in Jasper's native format |
-| `query100K.fbin`, `msturing-gt-1M` | downloaded query and ground-truth binaries, used directly by Jasper |
-
-Requires Python 3.11 or newer, a C++17 compiler with OpenMP support, and a CPU with AVX-512 for SymphonyQG. From the repository root:
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r preprocessing/requirements.txt -r benchmark/requirements.txt
-pip install --no-build-isolation --no-deps preprocessing/SymphonyQG/python
-bash preprocessing/prepare_msturing1m.sh
+```bibtex
+@misc{sun2026ultrafastgpugraphanns,
+      title={Ultra-fast GPU Graph ANNS via Accuracy-Efficiency Co-design},
+      author={ZeAi Sun and Xuhao Chen},
+      year={2026},
+      eprint={2612.03007},
+      archivePrefix={arXiv},
+      primaryClass={cs.DB},
+      url={https://arxiv.org/abs/2612.03007},
+}
 ```
 
-SymphonyQG's `setup.py` pins `numpy==1.26.4`. For this environment, `--no-deps` skips that dependency pin,
-while `--no-build-isolation` builds against the NumPy and pybind11 versions installed above. The upstream package
-metadata retains the old NumPy requirement, so `pip check` reports this known version conflict.
-
-## Figure 1 (MS Turing 1M)
-
-After building the baselines and preparing the dataset:
-
-```bash
-bash benchmark/run.sh
-bash benchmark/plotting.sh
-```
-
-`run.sh` runs all four methods at one fixed beam each; `plotting.sh` collects the logs and plots median QPS over three trials.
-Outputs `fig01.pdf`, `fig01.png`, and `plot_data.csv` under `result/fig01_msturing1m/`.
-
-Optional settings: `TRIALS`, `THREADS` (default 16), `CUDA_VISIBLE_DEVICES` (default 0), and `RESULT_DIR`.
-
-## Publications
-
-Please cite the following paper if you use this code:
-
-```
-@inproceedings{
-sun2026fastgann,
-title={Fast{GANN}: Marrying Quantization with Pruning for {GPU} {ANNS}},
-author={ZeAi Sun and jinxu Liu},
-booktitle={The 2nd Workshop on Vector Databases},
-year={2026},
-url={https://openreview.net/forum?id=FiMBPm5JxL}
+```bibtex
+@inproceedings{sun2026fastgann,
+      title={Fast{GANN}: Marrying Quantization with Pruning for {GPU} {ANNS}},
+      author={ZeAi Sun and jinxu Liu},
+      booktitle={The 2nd Workshop on Vector Databases},
+      year={2026},
+      url={https://openreview.net/forum?id=FiMBPm5JxL},
 }
 ```

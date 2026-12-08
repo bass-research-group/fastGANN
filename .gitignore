@@ -1,3 +1,7 @@
+# CMake and pip build trees
+build/
+
+# Python
+__pycache__/
+*.egg-info/
 .venv/
-dataset/
-result/
