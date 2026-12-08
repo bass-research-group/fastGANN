@@ -1,0 +1,340 @@
+#include <cstdint>
+#include <cstring>
+#include <exception>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <pybind11/numpy.h>
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+
+#include "fastgann/fastgann.hpp"
+
+namespace py = pybind11;
+namespace fg = fastgann;
+
+namespace {
+
+py::array matrix(py::handle input, const std::string& name) {
+    if (!py::isinstance<py::array>(input)) {
+        throw std::invalid_argument(name + " must be a NumPy array");
+    }
+    auto array = py::reinterpret_borrow<py::array>(input);
+    if (array.ndim() != 2 || !(array.flags() & py::array::c_style)) {
+        throw std::invalid_argument(name + " must be a C-contiguous 2-D array");
+    }
+    return array;
+}
+
+template <typename T>
+py::array matrix(py::handle input, const std::string& name, const char* dtype) {
+    auto array = matrix(input, name);
+    if (!array.dtype().equal(py::dtype::of<T>())) {
+        throw std::invalid_argument(name + " must have dtype " + dtype);
+    }
+    return array;
+}
+
+struct PythonVectors {
+    fg::Vectors value;
+    py::object data = py::none();
+
+    PythonVectors(std::string path, fg::DataType type) : value{.path = std::move(path), .type = type} {
+        if (value.path.empty()) throw std::invalid_argument("Vectors path must not be empty");
+    }
+
+    explicit PythonVectors(py::handle input) {
+        auto array = matrix(input, "Vectors data");
+        if (array.dtype().equal(py::dtype::of<float>())) {
+            value.type = fg::DataType::Float32;
+        } else if (array.dtype().equal(py::dtype::of<uint8_t>())) {
+            value.type = fg::DataType::Uint8;
+        } else {
+            throw std::invalid_argument("Vectors data must have dtype float32 or uint8");
+        }
+        value.data = array.data();
+        value.n = static_cast<size_t>(array.shape(0));
+        value.dim = static_cast<size_t>(array.shape(1));
+        data = std::move(array);
+    }
+};
+
+struct PythonShard {
+    PythonVectors vectors;
+    std::string graph;
+    std::string codebook;
+    std::string cache_rank;
+};
+
+struct PythonIndex {
+    explicit PythonIndex(fg::Index index) : value(std::move(index)) {}
+
+    fg::Index value;
+    std::mutex search_mutex;
+};
+
+template <typename T>
+py::array_t<T> rows_array(fg::Rows<T> rows) {
+    auto storage = std::make_unique<fg::Rows<T>>(std::move(rows));
+    const auto n = static_cast<py::ssize_t>(storage->n);
+    const auto dim = static_cast<py::ssize_t>(storage->dim);
+    const T* buffer = storage->data.data();
+    py::capsule owner(storage.get(), [](void* ptr) { delete static_cast<fg::Rows<T>*>(ptr); });
+    storage.release();
+    return py::array_t<T>({n, dim}, buffer, owner);
+}
+
+}  // namespace
+
+PYBIND11_MODULE(_fastgann, m) {
+    py::register_local_exception_translator([](std::exception_ptr error) {
+        if (!error) return;
+        try {
+            std::rethrow_exception(error);
+        } catch (const std::invalid_argument& e) {
+            PyErr_SetString(PyExc_ValueError, e.what());
+        } catch (const py::error_already_set&) {
+            throw;
+        } catch (const py::builtin_exception&) {
+            throw;
+        } catch (const std::exception& e) {
+            PyErr_SetString(PyExc_RuntimeError, e.what());
+        }
+    });
+
+    py::enum_<fg::DataType>(m, "DataType")
+        .value("Float32", fg::DataType::Float32)
+        .value("Uint8", fg::DataType::Uint8);
+    py::enum_<fg::Quantizer>(m, "Quantizer")
+        .value("RaBitQ", fg::Quantizer::RaBitQ)
+        .value("TurboQuant", fg::Quantizer::TurboQuant);
+    py::enum_<fg::Metric>(m, "Metric")
+        .value("L2", fg::Metric::L2)
+        .value("InnerProduct", fg::Metric::InnerProduct);
+    py::enum_<fg::Placement>(m, "Placement")
+        .value("InMemory", fg::Placement::InMemory)
+        .value("OutOfCore", fg::Placement::OutOfCore);
+    py::enum_<fg::CacheMiss>(m, "CacheMiss")
+        .value("Direct", fg::CacheMiss::Direct)
+        .value("Delayed", fg::CacheMiss::Delayed);
+    py::enum_<fg::CacheRankMethod>(m, "CacheRankMethod")
+        .value("HopDegreePath", fg::CacheRankMethod::HopDegreePath)
+        .value("InDegree", fg::CacheRankMethod::InDegree);
+    py::enum_<fg::LogLevel>(m, "LogLevel")
+        .value("error", fg::LogLevel::error)
+        .value("warn", fg::LogLevel::warn)
+        .value("info", fg::LogLevel::info)
+        .value("debug", fg::LogLevel::debug);
+    m.attr("MAX_CACHE") = fg::MAX_CACHE;
+
+    const fg::GraphParams graph_defaults;
+    py::class_<fg::GraphParams>(m, "GraphParams")
+        .def(py::init([](int degree, int ef, int iterations, int threads) {
+            return fg::GraphParams{degree, ef, iterations, threads};
+        }), py::arg("degree") = graph_defaults.degree, py::arg("ef") = graph_defaults.ef,
+            py::arg("iterations") = graph_defaults.iterations, py::arg("threads") = graph_defaults.threads)
+        .def("__repr__", [](const fg::GraphParams& params) {
+            return py::str("GraphParams(degree={}, ef={}, iterations={}, threads={})")
+                .format(params.degree, params.ef, params.iterations, params.threads);
+        })
+        .def_readwrite("degree", &fg::GraphParams::degree)
+        .def_readwrite("ef", &fg::GraphParams::ef)
+        .def_readwrite("iterations", &fg::GraphParams::iterations)
+        .def_readwrite("threads", &fg::GraphParams::threads);
+
+    const fg::CodebookParams codebook_defaults;
+    py::class_<fg::CodebookParams>(m, "CodebookParams")
+        .def(py::init([](fg::Quantizer quantizer, int bits, fg::Metric metric) {
+            return fg::CodebookParams{quantizer, bits, metric};
+        }), py::arg("quantizer") = codebook_defaults.quantizer, py::arg("bits") = codebook_defaults.bits,
+            py::arg("metric") = codebook_defaults.metric)
+        .def("__repr__", [](const fg::CodebookParams& params) {
+            return py::str("CodebookParams(quantizer={}, bits={}, metric={})")
+                .format(params.quantizer, params.bits, params.metric);
+        })
+        .def_readwrite("quantizer", &fg::CodebookParams::quantizer)
+        .def_readwrite("bits", &fg::CodebookParams::bits)
+        .def_readwrite("metric", &fg::CodebookParams::metric);
+
+    const fg::CacheRankParams rank_defaults;
+    py::class_<fg::CacheRankParams>(m, "CacheRankParams")
+        .def(py::init([](fg::CacheRankMethod method, int hops, int in_degree, int path_steps) {
+            return fg::CacheRankParams{method, hops, in_degree, path_steps};
+        }), py::arg("method") = rank_defaults.method, py::arg("hops") = rank_defaults.hops,
+            py::arg("in_degree") = rank_defaults.in_degree, py::arg("path_steps") = rank_defaults.path_steps)
+        .def("__repr__", [](const fg::CacheRankParams& params) {
+            return py::str("CacheRankParams(method={}, hops={}, in_degree={}, path_steps={})")
+                .format(params.method, params.hops, params.in_degree, params.path_steps);
+        })
+        .def_readwrite("method", &fg::CacheRankParams::method)
+        .def_readwrite("hops", &fg::CacheRankParams::hops)
+        .def_readwrite("in_degree", &fg::CacheRankParams::in_degree)
+        .def_readwrite("path_steps", &fg::CacheRankParams::path_steps);
+
+    const fg::CacheConfig cache_defaults;
+    py::class_<fg::CacheConfig>(m, "CacheConfig")
+        .def(py::init([](double cache_gib, fg::CacheMiss miss, const fg::CacheRankParams& rank) {
+            return fg::CacheConfig{cache_gib, miss, rank};
+        }), py::arg("cache_gib") = cache_defaults.cache_gib, py::arg("miss") = cache_defaults.miss,
+            py::arg("rank") = cache_defaults.rank)
+        .def("__repr__", [](const fg::CacheConfig& params) {
+            return py::str("CacheConfig(cache_gib={}, miss={}, rank={!r})")
+                .format(params.cache_gib, params.miss, params.rank);
+        })
+        .def_readwrite("cache_gib", &fg::CacheConfig::cache_gib)
+        .def_readwrite("miss", &fg::CacheConfig::miss)
+        .def_readwrite("rank", &fg::CacheConfig::rank);
+
+    const fg::LoadParams load_defaults;
+    py::class_<fg::LoadParams>(m, "LoadParams")
+        .def(py::init([](std::vector<int> devices, const fg::CodebookParams& codebook, fg::Placement placement,
+                         const fg::CacheConfig& cache, bool theta_trace, bool cache_trace) {
+            return fg::LoadParams{std::move(devices), codebook, placement, cache, theta_trace, cache_trace};
+        }), py::arg("devices") = load_defaults.devices, py::arg("codebook") = load_defaults.codebook,
+            py::arg("placement") = load_defaults.placement, py::arg("cache") = load_defaults.cache,
+            py::arg("theta_trace") = load_defaults.theta_trace, py::arg("cache_trace") = load_defaults.cache_trace)
+        .def("__repr__", [](const fg::LoadParams& params) {
+            return py::str("LoadParams(devices={}, codebook={!r}, placement={}, cache={!r}, theta_trace={}, cache_trace={})")
+                .format(params.devices, params.codebook, params.placement, params.cache, params.theta_trace, params.cache_trace);
+        })
+        .def_readwrite("devices", &fg::LoadParams::devices)
+        .def_readwrite("codebook", &fg::LoadParams::codebook)
+        .def_readwrite("placement", &fg::LoadParams::placement)
+        .def_readwrite("cache", &fg::LoadParams::cache)
+        .def_readwrite("theta_trace", &fg::LoadParams::theta_trace)
+        .def_readwrite("cache_trace", &fg::LoadParams::cache_trace);
+
+    const fg::SearchParams search_defaults;
+    py::class_<fg::SearchParams>(m, "SearchParams")
+        .def(py::init([](int k, int beam, int warmup, int repeat) {
+            return fg::SearchParams{k, beam, warmup, repeat};
+        }), py::arg("k") = search_defaults.k, py::arg("beam") = search_defaults.beam,
+            py::arg("warmup") = search_defaults.warmup, py::arg("repeat") = search_defaults.repeat)
+        .def("__repr__", [](const fg::SearchParams& params) {
+            return py::str("SearchParams(k={}, beam={}, warmup={}, repeat={})")
+                .format(params.k, params.beam, params.warmup, params.repeat);
+        })
+        .def_readwrite("k", &fg::SearchParams::k)
+        .def_readwrite("beam", &fg::SearchParams::beam)
+        .def_readwrite("warmup", &fg::SearchParams::warmup)
+        .def_readwrite("repeat", &fg::SearchParams::repeat);
+
+    py::class_<fg::SearchStats>(m, "SearchStats")
+        .def_readonly("seconds", &fg::SearchStats::seconds)
+        .def_readonly("merge_seconds", &fg::SearchStats::merge_seconds)
+        .def_readonly("query_copy", &fg::SearchStats::query_copy)
+        .def_readonly("shard_seconds", &fg::SearchStats::shard_seconds)
+        .def_readonly("result_copy", &fg::SearchStats::result_copy)
+        .def_readonly("iters", &fg::SearchStats::iters);
+
+    py::class_<PythonVectors>(m, "Vectors")
+        .def(py::init<std::string, fg::DataType>(), py::arg("path"), py::arg("type") = fg::DataType::Float32)
+        .def(py::init<py::handle>(), py::arg("data"))
+        .def_property_readonly("path", [](const PythonVectors& vectors) { return vectors.value.path; })
+        .def_readonly("data", &PythonVectors::data)
+        .def_property_readonly("n", [](const PythonVectors& vectors) { return vectors.value.n; })
+        .def_property_readonly("dim", [](const PythonVectors& vectors) { return vectors.value.dim; })
+        .def_property_readonly("type", [](const PythonVectors& vectors) { return vectors.value.type; });
+
+    py::class_<PythonShard>(m, "Shard")
+        .def(py::init([](PythonVectors vectors, std::string graph, std::string codebook, std::string cache_rank) {
+            return PythonShard{std::move(vectors), std::move(graph), std::move(codebook), std::move(cache_rank)};
+        }), py::arg("vectors"), py::arg("graph"), py::arg("codebook"), py::arg("cache_rank") = "")
+        .def_readwrite("vectors", &PythonShard::vectors)
+        .def_readwrite("graph", &PythonShard::graph)
+        .def_readwrite("codebook", &PythonShard::codebook)
+        .def_readwrite("cache_rank", &PythonShard::cache_rank);
+
+    m.def("build_graph", [](const PythonVectors vectors, const std::string& path, fg::GraphParams params) {
+        py::gil_scoped_release release;
+        fg::build_graph(vectors.value, path, params);
+    }, py::arg("vectors"), py::arg("path"), py::arg("params") = fg::GraphParams{});
+    m.def("build_codebook", [](const PythonVectors vectors, const std::string& path, fg::CodebookParams params) {
+        py::gil_scoped_release release;
+        fg::build_codebook(vectors.value, path, params);
+    }, py::arg("vectors"), py::arg("path"), py::arg("params") = fg::CodebookParams{});
+    m.def("build_cache_rank",
+          [](const PythonVectors vectors, const std::string& graph, const std::string& path, fg::CacheRankParams params) {
+        py::gil_scoped_release release;
+        fg::build_cache_rank(vectors.value, graph, path, params);
+    }, py::arg("vectors"), py::arg("graph"), py::arg("path"), py::arg("params") = fg::CacheRankParams{});
+
+    py::class_<PythonIndex>(m, "Index")
+        .def_static("load", [](const std::vector<PythonShard>& shards, fg::LoadParams params) {
+            std::vector<fg::Shard> native;
+            native.reserve(shards.size());
+            for (const auto& shard : shards) {
+                native.push_back({shard.vectors.value, shard.graph, shard.codebook, shard.cache_rank});
+            }
+            // The converted shards own any NumPy inputs until the native copies finish.
+            py::gil_scoped_release release;
+            return std::make_unique<PythonIndex>(fg::Index::load(native, params));
+        }, py::arg("shards"), py::arg("params") = fg::LoadParams{})
+        .def_static("load", [](const PythonVectors vectors, const std::string& graph, const std::string& codebook,
+                               fg::LoadParams params) {
+            py::gil_scoped_release release;
+            return std::make_unique<PythonIndex>(fg::Index::load(vectors.value, graph, codebook, params));
+        }, py::arg("vectors"), py::arg("graph"), py::arg("codebook"), py::arg("params") = fg::LoadParams{})
+        .def("search", [](PythonIndex& index, py::handle input, fg::SearchParams params) {
+            const auto queries = matrix<float>(input, "queries", "float32");
+            if (static_cast<size_t>(queries.shape(1)) != index.value.dim()) {
+                throw std::invalid_argument("queries must have " + std::to_string(index.value.dim()) + " columns");
+            }
+            const auto nq = queries.shape(0);
+            if (nq > std::numeric_limits<int32_t>::max()) {
+                throw std::invalid_argument("Too many queries for one search");
+            }
+            if (params.k < 1 || params.beam < params.k) {
+                throw std::invalid_argument("Search needs 1 <= k <= beam");
+            }
+            const auto k = static_cast<py::ssize_t>(params.k);
+            py::array_t<uint32_t> ids({nq, k});
+            py::array_t<float> dists({nq, k});
+            const auto* query_data = static_cast<const float*>(queries.data());
+            auto* id_data = ids.mutable_data();
+            auto* dist_data = dists.mutable_data();
+            fg::SearchStats stats;
+            {
+                py::gil_scoped_release release;
+                std::lock_guard lock(index.search_mutex);
+                index.value.search(query_data, static_cast<size_t>(nq), params, id_data, dist_data, &stats);
+            }
+            return py::make_tuple(std::move(ids), std::move(dists), std::move(stats));
+        }, py::arg("queries"), py::arg("params"))
+        .def_property_readonly("size", [](const PythonIndex& index) { return index.value.size(); })
+        .def_property_readonly("dim", [](const PythonIndex& index) { return index.value.dim(); })
+        .def_property_readonly("degree", [](const PythonIndex& index) { return index.value.degree(); })
+        .def_property_readonly("inner_product", [](const PythonIndex& index) { return index.value.inner_product(); })
+        .def_property_readonly("shards", [](const PythonIndex& index) { return index.value.shards(); })
+        .def("placement", [](const PythonIndex& index, size_t shard) { return index.value.placement(shard); },
+             py::arg("shard") = 0);
+
+    m.def("read_vectors", [](const std::string& path) { return rows_array(fg::read_vectors(path)); }, py::arg("path"));
+    m.def("read_groundtruth", [](const std::string& path) { return rows_array(fg::read_groundtruth(path)); },
+          py::arg("path"));
+    m.def("recall", [](py::handle input, py::handle truth) {
+        const auto ids = matrix<uint32_t>(input, "ids", "uint32");
+        const auto groundtruth = matrix<uint32_t>(truth, "groundtruth", "uint32");
+        const auto n = static_cast<size_t>(ids.shape(0));
+        if (ids.shape(1) > std::numeric_limits<int>::max()) {
+            throw std::invalid_argument("Too many result columns for recall");
+        }
+        const auto k = static_cast<int>(ids.shape(1));
+        fg::Rows<uint32_t> rows;
+        rows.n = static_cast<size_t>(groundtruth.shape(0));
+        rows.dim = static_cast<size_t>(groundtruth.shape(1));
+        rows.data.resize(static_cast<size_t>(groundtruth.size()));
+        if (!rows.data.empty()) {
+            std::memcpy(rows.data.data(), groundtruth.data(), rows.data.size() * sizeof(uint32_t));
+        }
+        return fg::recall(static_cast<const uint32_t*>(ids.data()), n, k, rows);
+    }, py::arg("ids"), py::arg("groundtruth"));
+
+    m.def("model_bits", &fg::model_bits, py::arg("quantizer"), py::arg("dim"));
+    m.def("set_log_level", &fg::set_log_level, py::arg("level"));
+}

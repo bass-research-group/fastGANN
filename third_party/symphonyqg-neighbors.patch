@@ -1,0 +1,12 @@
+--- a/symqglib/qg/qg.hpp
++++ b/symqglib/qg/qg.hpp
+@@ -140,6 +140,9 @@
+ 
+     [[nodiscard]] auto entry_point() const { return this->entry_point_; }
+ 
++    /* neighbor ids of one vertex, degree_bound() of them (added by fastGANN to export the graph) */
++    [[nodiscard]] const PID* neighbors(PID data_id) const { return get_neighbors(data_id); }
++
+     void set_ep(PID entry) { this->entry_point_ = entry; };
+ 
+     void save_index(const char*) const;

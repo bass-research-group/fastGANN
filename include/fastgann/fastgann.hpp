@@ -1,0 +1,322 @@
+#pragma once
+// The fastGANN C++ API, the one include for users: load a quantized graph index on one or more GPUs and search it.
+// Host-only, no CUDA headers.
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace fastgann {
+
+/**
+ * @brief Console verbosity of the library.
+ *
+ * A line prints when its level is at or below the process level. Errors and warnings go to stderr, info and debug to
+ * stdout. The library starts at warn; set_log_level changes it.
+ */
+enum class LogLevel : int { error = 0, warn = 1, info = 2, debug = 3 };
+
+/** @brief Element type of the base vectors: Float32 (.fvecs, float data) or Uint8 (.bvecs, uint8_t data). */
+enum class DataType { Float32, Uint8 };
+
+/** @brief Quantizer of a codebook: RaBitQ (L2 or inner product) or MSE-only TurboQuant (L2). */
+enum class Quantizer { RaBitQ, TurboQuant };
+
+/** @brief Search metric of a codebook. Inner-product distances come back negated, so smaller is nearer. */
+enum class Metric { L2, InnerProduct };
+
+/**
+ * @brief Where an index shard lives.
+ *
+ * InMemory keeps the raw vectors, graph and codes on the GPU. OutOfCore keeps only the codes there and reads the raw
+ * vectors and adjacency lists from mapped host memory, through a static GPU cache of the nodes its in-path rank puts
+ * first. InMemory is a request: a shard that does not fit in its GPU's free memory loads out-of-core.
+ */
+enum class Placement { InMemory, OutOfCore };
+
+/**
+ * @brief How an out-of-core search reads a vector that is not cached.
+ *
+ * Direct reads it from host memory when its node is scored. Delayed lets the node enter the beam on its quantized
+ * estimate and reads the vector, with its adjacency list, only when the node is expanded; it needs k <= 128 and at
+ * most 2^30 nodes per shard.
+ */
+enum class CacheMiss { Direct, Delayed };
+
+/**
+ * @brief A cache size meaning as much as fits in the GPU memory left after the codes, the cache metadata and the
+ * search buffers, keeping 512 MiB free.
+ */
+inline constexpr double MAX_CACHE = std::numeric_limits<double>::infinity();
+
+/**
+ * @brief Base vectors of one shard: a .fvecs/.bvecs file streamed into the index, or n x dim vectors in host memory.
+ *
+ * Give exactly one of path and data. The rows must be in the id order of the shard's graph and codebook.
+ */
+struct Vectors {
+    /** @brief A .fvecs (Float32) or .bvecs (Uint8) file: each row an int32 dimension, then dim values. */
+    std::string path;
+    /** @brief n x dim row-major vectors of the given type; read during Index::load only. */
+    const void* data = nullptr;
+    size_t n = 0, dim = 0;                // with data; read from the file with path
+    /** @brief Element type of the file or the data; every shard of an index uses the same type. */
+    DataType type = DataType::Float32;
+};
+
+/**
+ * @brief One shard: its base vectors and graph, in the same id order, and optionally a saved codebook
+ * (build_codebook) and cache rank (build_cache_rank); the load builds whichever is missing and needed.
+ */
+struct Shard {
+    /** @brief Base vectors, row i being node i of the graph and the codebook. */
+    Vectors vectors;
+    /** @brief Fixed-degree graph file: uint32 n, degree, then n x degree neighbor ids. */
+    std::string graph;
+    /**
+     * @brief Saved codebook of these vectors, optional. Its header decides the quantizer, bits and metric; without
+     * one the load builds a codebook under LoadParams::codebook.
+     */
+    std::string codebook;
+    /** @brief Saved cache rank of this graph, optional; an out-of-core load without one builds it. */
+    std::string cache_rank;
+};
+
+/** @brief How build_codebook, or a load without a saved codebook, quantizes the base vectors. */
+struct CodebookParams {
+    Quantizer quantizer = Quantizer::RaBitQ;
+    int bits = 0;                         // 0: model_bits; else RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6
+    Metric metric = Metric::L2;           // TurboQuant: L2 only
+};
+
+/**
+ * @brief The bits a codebook gets with CodebookParams::bits = 0. RaBitQ follows the dimension, as the qbit model of
+ * the fastGANN paper: 4 below 207 dimensions, 2 below 827, else 1. TurboQuant takes 4.
+ */
+int model_bits(Quantizer quantizer, size_t dim);
+
+/** @brief How a cache rank orders the nodes an out-of-core cache fills in, best first; lower node ids break ties. */
+enum class CacheRankMethod {
+    /**
+     * Nodes reachable from the entry point first; among them, those within `hops` of it, then those with in-degree at
+     * least `in_degree`, then by the count of walks of `path_steps` edges into the node over the first degree/2
+     * neighbors of every node.
+     */
+    HopDegreePath,
+    /** By in-degree, highest first. */
+    InDegree,
+};
+
+/**
+ * @brief How build_graph builds a graph: SymphonyQG's builder, as for the fastGANN paper's graphs, with its defaults.
+ */
+struct GraphParams {
+    int degree = 32;                      // out-degree of every node, a multiple of 32
+    int ef = 400;                         // candidates kept per node while it searches for neighbors
+    int iterations = 3;                   // refinement passes over all nodes, at least 2
+    int threads = 0;                      // CPU threads, 0 for all
+};
+
+/** @brief The cache rank's method and, for HopDegreePath, its rule. */
+struct CacheRankParams {
+    CacheRankMethod method = CacheRankMethod::HopDegreePath;
+    int hops = 4;                         // HopDegreePath: hops from the entry point that rank first, 1 to 8
+    int in_degree = 0;                    // HopDegreePath: in-degree that ranks next; 0: twice the graph degree
+    int path_steps = 2;                   // HopDegreePath: walk length of the in-path count, 1 to 8
+};
+
+/**
+ * @brief The GPU cache of an out-of-core index.
+ *
+ * The cache holds the raw vectors and adjacency lists of the nodes its rank puts first, and is filled at the first
+ * search. A size above the whole index caches every node; a size above the free GPU memory is clamped to it with a
+ * warning.
+ */
+struct CacheConfig {
+    double cache_gib = MAX_CACHE;         // GiB for cached vectors and lists, > 0; MAX_CACHE fills the GPU
+    /** @brief How a search reads a vector that is not cached. */
+    CacheMiss miss = CacheMiss::Direct;
+    CacheRankParams rank;                 // rule of the cache rank; a saved rank must follow the same rule
+};
+
+/** @brief How Index::load places the shards on the GPUs. */
+struct LoadParams {
+    std::vector<int> devices;             // empty: every visible GPU; shard i runs on devices[i % devices.size()]
+    CodebookParams codebook;              // used only for a shard without a saved codebook
+    /** @brief Requested placement of every shard; a shard that does not fit in memory loads out-of-core anyway. */
+    Placement placement = Placement::InMemory;
+    CacheConfig cache;                    // used only by a shard that loads out-of-core
+    bool theta_trace = false;             // print the theta planner's choices at each search
+    bool cache_trace = false;             // print the cache size and, at each search, its counters
+};
+
+/** @brief Parameters of one Index::search. */
+struct SearchParams {
+    /** @brief Results per query, 1 <= k <= beam. */
+    int k = 10;
+    /** @brief Beam size of the graph search; a wider beam raises recall and search time. */
+    int beam = 64;
+    int warmup = 0;                       // timing only: untimed launches before the timed ones
+    int repeat = 1;                       // timing only: timed launches; the search time is their median
+};
+
+/** @brief What one search measured. Times in seconds. */
+struct SearchStats {
+    double seconds = 0;                   // the slowest shard's search, transfers excluded
+    double merge_seconds = 0;             // the shard merge, 0 with one shard
+    std::vector<double> query_copy;       // per shard
+    std::vector<double> shard_seconds;    // per shard
+    std::vector<double> result_copy;      // per shard
+    std::vector<uint32_t> iters;          // per query, the most iterations over its shards
+};
+
+/**
+ * @brief A quantized graph index split into shards, each on a GPU, searched as one index.
+ *
+ * Create it with load. Node i of shard s has the global id i plus the total size of shards 0 .. s - 1. With two or
+ * more shards and shard i on GPU i for every i, the per-shard results merge on the GPUs; otherwise they merge on the
+ * host. An Index is movable, not copyable, and frees its GPU memory when destroyed.
+ */
+class Index {
+public:
+    /**
+     * @brief Load the shards, each on its GPU, deciding in-memory or out-of-core per shard.
+     *
+     * Every shard needs the same data type, dimension, graph degree (at most 64) and metric, and all shards together
+     * at most 2^32 - 1 nodes. A shard without a saved codebook gets one built under params.codebook, one shard at a
+     * time, before the shards load in parallel; each one goes out-of-core when params.placement asks for it
+     * or its raw vectors and codes exceed its GPU's free memory, and then reads its cache_rank or, without one, builds
+     * the rank. The index is on the GPUs when load returns; an out-of-core shard fills its cache at the first search.
+     *
+     * @param shards the shards, in global id order
+     * @throws std::invalid_argument on inconsistent shards or parameters, std::runtime_error on a file, CUDA or
+     * memory error
+     */
+    static Index load(const std::vector<Shard>& shards, const LoadParams& params = {});
+    /**
+     * @brief Load a single shard, as load({{vectors, graph, codebook}}, params): an empty codebook is built, and
+     * out-of-core, the cache rank is built at load.
+     */
+    static Index load(const Vectors& vectors, const std::string& graph, const std::string& codebook,
+                      const LoadParams& params = {});
+
+    /**
+     * @brief Search nq queries for the k nearest of every shard, merged into global ids.
+     *
+     * Each query's results come nearest first; slots past the last result found hold UINT32_MAX and FLT_MAX.
+     * Inner-product distances come back negated, so smaller is nearer under both metrics. One search at a time per
+     * Index.
+     *
+     * @param queries nq x dim floats on the host, also for a Uint8 index
+     * @param nq number of queries, below 2^31
+     * @param ids nq x k host buffer of result ids
+     * @param dists nq x k host buffer of result distances
+     * @param stats receives the timings and iteration counts, unless null
+     * @throws std::invalid_argument when k < 1, beam < k or nq is too large, std::runtime_error when a shard's search
+     * fails
+     */
+    void search(const float* queries, size_t nq, const SearchParams& params, uint32_t* ids, float* dists,
+                SearchStats* stats = nullptr);
+
+    size_t size() const;                  // nodes over all shards
+    size_t dim() const;
+    int degree() const;                   // the same for every shard
+    bool inner_product() const;           // inner-product rather than L2 search
+    size_t shards() const;
+    /** @brief What a shard actually loaded as: OutOfCore when InMemory did not fit; throws std::out_of_range past
+     * the last shard. */
+    Placement placement(size_t shard = 0) const;
+
+    Index(Index&&) noexcept;
+    Index& operator=(Index&&) noexcept;
+    ~Index();
+
+private:
+    struct Impl;
+    explicit Index(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+
+/**
+ * @brief Build a codebook of the base vectors and save it, so loads read it rather than build it.
+ *
+ * The base streams through in batches, so it need not fit in memory. The file is written under a temporary name and
+ * renamed, so a failed build leaves no partial codebook.
+ *
+ * @param vectors the base vectors, in the id order of the graph they will load with
+ * @param path output codebook file
+ * @throws std::invalid_argument on bits the quantizer does not take, TurboQuant with inner product, or bad vectors,
+ * std::runtime_error on a file error
+ */
+void build_codebook(const Vectors& vectors, const std::string& path, const CodebookParams& params = {});
+
+/**
+ * @brief Build the cache rank of a graph and save it, so out-of-core loads read it rather than build it.
+ *
+ * The file records the method, the rule and the graph's shape and file size, and for HopDegreePath the entry point,
+ * which comes from the base vectors as at search; a load throws when any of them differ from the graph, the entry
+ * point or LoadParams::cache.rank. The file is written under a temporary name and renamed, so a failed build leaves
+ * no partial rank.
+ *
+ * @param vectors the base vectors the graph was built on, in its id order; read for HopDegreePath only
+ * @param graph fixed-degree graph file, as in Shard::graph
+ * @param path output .hubrank file
+ * @throws std::invalid_argument when params are out of range or the vectors do not match the graph,
+ * std::runtime_error on a file error
+ */
+void build_cache_rank(const Vectors& vectors, const std::string& graph, const std::string& path,
+                      const CacheRankParams& params = {});
+
+/**
+ * @brief Build a fixed-degree graph of the base vectors for L2 search and save it as a graph file (Shard::graph).
+ *
+ * The build runs SymphonyQG's builder (third_party/SymphonyQG) on the CPU, with all the base vectors as floats in
+ * host memory. SymphonyQG seeds its random choices itself, so two builds give different graphs of the same quality.
+ * The file is written under a temporary name and renamed, so a failed build leaves no partial graph.
+ *
+ * @param vectors the base vectors, 33 to 2048 dimensions, more nodes than params.degree
+ * @param path output graph file
+ * @throws std::invalid_argument when params or the vectors are out of range, std::runtime_error on a file error
+ */
+void build_graph(const Vectors& vectors, const std::string& path, const GraphParams& params = {});
+
+/** @brief Rows read from a file: n rows of dim values, row-major in data. */
+template <typename T>
+struct Rows {
+    std::vector<T> data;                  // n x dim values
+    size_t n = 0, dim = 0;
+};
+
+/**
+ * @brief Read a .fvecs or .bvecs file (by its extension) as floats, e.g. the queries of Index::search.
+ *
+ * @param path a .fvecs file (rows of an int32 dimension, then dim floats) or a .bvecs file (dim uint8 values)
+ * @throws std::runtime_error when the file cannot be read or its rows are not all of one dimension
+ */
+Rows<float> read_vectors(const std::string& path);
+
+/**
+ * @brief Read an .ivecs ground-truth file: per query the ids of its true nearest neighbors, nearest first.
+ *
+ * @throws std::runtime_error when the file cannot be read or its rows are not all of one length
+ */
+Rows<uint32_t> read_groundtruth(const std::string& path);
+
+/**
+ * @brief Recall@k in percent: of each query's k result ids, the share that are among its first k true neighbors.
+ *
+ * A result id repeated within a query counts once.
+ *
+ * @param ids nq x k result ids, as Index::search returns them
+ * @param groundtruth at least nq rows of at least k ids
+ * @throws std::invalid_argument when k < 1 or groundtruth has fewer than nq rows or fewer than k ids per row
+ */
+double recall(const uint32_t* ids, size_t nq, int k, const Rows<uint32_t>& groundtruth);
+
+/** @brief Set the library's console verbosity for the whole process: lines at or below `level` print. */
+void set_log_level(LogLevel level);
+
+}  // namespace fastgann

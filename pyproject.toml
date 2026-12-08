@@ -1,0 +1,16 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.13"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "fastgann"
+version = "0.1.0"
+description = "GPU graph-based approximate nearest neighbor search"
+requires-python = ">=3.9"
+dependencies = ["numpy"]
+
+[tool.scikit-build]
+cmake.version = ">=3.24"
+build.targets = ["_fastgann"]
+build-dir = "build/{wheel_tag}"
+wheel.packages = ["python/fastgann"]

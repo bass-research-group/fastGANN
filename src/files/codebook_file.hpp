@@ -1,0 +1,123 @@
+#pragma once
+// The codebook file format: its header tags, the writer (node_image, write_node), the metric read, and a codebook to
+// load as a file or an image in memory. QuantizationGraph's constructor (index/qg.hpp) reads the rest. Host-only.
+//
+// File: "FGNODE01", uint32 version, n, dim, bits, metric (0 L2, 1 IP), uint64 seed. Version 2, RaBitQ, then
+// holds uint32 NODE_ROT_FWHT and the code dimension cdim = node_paddim, the cdim FWHT signs pre-scaled by
+// 1/sqrt(cdim), the rotated centroid[cdim], and n records of ceil(cdim * bits / 32) code words and float f_add,
+// f_rescale. Version 4 adds the uint32 quantizer after cdim; QUANT_TBM (L2, NODE_ROT_HAAR, cdim the power-of-two
+// padded dim) then holds the Haar rows (HaarRotator::store, cdim x dim), the raw centroid[dim], the 2^bits
+// normalized levels, and records of node_words code words and the factors {constant, MSE coefficient} for the
+// int8 scan. Rejected: version 1, dense-rotation RaBitQ (rotation tag 1 under QUANT_RBQ), and version 3, whose
+// TurboQuant files carry the old quantizer ids (2 MSE-only, 1 with a QJL sign stage) and need rebuilding.
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <stdexcept>
+#include <streambuf>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "common/types.hpp"
+#include "quant/layout.hpp"
+
+/** @brief Codebook rotation tags: the FWHT signs of RaBitQ codes, the Haar rows of TurboQuant codes. */
+inline constexpr uint32_t NODE_ROT_FWHT = 0;
+inline constexpr uint32_t NODE_ROT_HAAR = 1;
+
+/** @brief A codebook to load: a file, or an image in memory in the same format (node_image). */
+struct CodebookSource {
+    std::string path;                     // the file, or the name an image's errors give
+    const std::vector<char>* image = nullptr;
+    CodebookSource(const std::string& file) : path(file) {}
+    CodebookSource(const char* file) : path(file) {}
+    CodebookSource(const std::vector<char>& bytes, std::string name) : path(std::move(name)), image(&bytes) {}
+};
+
+/** @brief Read-only stream buffer over a codebook image, so an image parses as a file does. */
+class ImageBuffer : public std::streambuf {
+public:
+    explicit ImageBuffer(const std::vector<char>& bytes) {
+        char* first = const_cast<char*>(bytes.data());
+        setg(first, first, first + bytes.size());
+    }
+};
+
+/**
+ * @brief Return a codebook image in this format with its n records zeroed, and set records_at to the
+ * byte offset of record 0, where an encoder writes the records in place; throws on a wrongly shaped payload.
+ * @param metric 0 for L2, 1 for IP; QUANT_TBM needs 0
+ * @param seed rotation seed, recorded only
+ * @param rotation QUANT_RBQ: the cdim = node_paddim FWHT signs scaled by 1/sqrt(cdim); QUANT_TBM: the Haar rows
+ * @param centroid QUANT_RBQ: rotated centroid, cdim floats; QUANT_TBM: raw centroid, dim floats
+ * @param quant QUANT_RBQ writes version 2; QUANT_TBM writes version 4 with the levels
+ * @param levels MSE-only TurboQuant normalized levels, 2^bits entries, empty for QUANT_RBQ
+ */
+inline std::vector<char> node_image(uint32_t n, uint32_t dim, uint32_t bits, uint32_t metric, uint64_t seed,
+                                    const std::vector<float>& rotation, const std::vector<float>& centroid,
+                                    size_t& records_at, QuantType quant = QUANT_RBQ,
+                                    const std::vector<float>& levels = {}) {
+    const bool turbo = quant_turbo(quant);
+    const uint32_t cdim = turbo ? uint32_t(1) << static_cast<uint32_t>(std::ceil(std::log2(dim)))
+                                : static_cast<uint32_t>(node_paddim(int(dim), int(bits)));
+    const size_t rsize = turbo ? size_t(cdim) * dim : size_t(cdim);
+    const size_t nlevel = size_t(1) << bits;
+    const bool tail = turbo ? levels.size() == nlevel && metric == 0 &&
+                                  node_valid(quant, static_cast<int>(bits))
+                            : quant == QUANT_RBQ && levels.empty();
+    if (!tail || rotation.size() != rsize || centroid.size() != (turbo ? dim : cdim))
+        throw std::runtime_error("Node-codebook payload shape mismatch");
+    const size_t words = static_cast<size_t>(node_words(static_cast<int>(cdim), static_cast<int>(bits)));
+    const uint32_t head[5] = {turbo ? 4u : 2u, n, dim, bits, metric};
+    const uint32_t extra[3] = {turbo ? NODE_ROT_HAAR : NODE_ROT_FWHT, cdim, static_cast<uint32_t>(quant)};
+    const size_t extras = turbo ? 12 : 8;
+    records_at = 8 + sizeof(head) + sizeof(seed) + extras + (rotation.size() + centroid.size() + levels.size()) * 4;
+    std::vector<char> image(records_at + size_t(n) * (words + node_factors()) * 4, 0);
+    char* at = image.data();
+    const auto put = [&at](const void* src, size_t bytes) {
+        std::memcpy(at, src, bytes);
+        at += bytes;
+    };
+    put("FGNODE01", 8);
+    put(head, sizeof(head));
+    put(&seed, sizeof(seed));
+    put(extra, extras);
+    put(rotation.data(), rotation.size() * 4);
+    put(centroid.data(), centroid.size() * 4);
+    put(levels.data(), levels.size() * 4);
+    return image;
+}
+
+/**
+ * @brief Write a codebook in this format (node_image with the records filled); throws on a wrongly
+ * shaped payload or a failed write.
+ * @param records n records of node_words code words and node_factors float factors
+ */
+inline void write_node(const std::string& path, uint32_t n, uint32_t dim, uint32_t bits, uint32_t metric, uint64_t seed,
+                      const std::vector<float>& rotation, const std::vector<float>& centroid,
+                      const std::vector<uint32_t>& records, QuantType quant = QUANT_RBQ,
+                      const std::vector<float>& levels = {}) {
+    size_t at = 0;
+    std::vector<char> image = node_image(n, dim, bits, metric, seed, rotation, centroid, at, quant, levels);
+    if (records.size() * 4 != image.size() - at) throw std::runtime_error("Node-codebook payload shape mismatch");
+    std::memcpy(image.data() + at, records.data(), records.size() * 4);
+    std::ofstream f(path, std::ios::binary);
+    f.write(image.data(), static_cast<std::streamsize>(image.size()));
+    if (!f) throw std::runtime_error("Cannot write node codebook: " + path);
+}
+
+/** @brief Read the metric (1 = IP, 0 = L2) from a codebook header: "FGNODE01", uint32 version, n, dim, bits, metric. */
+inline MetricType codebook_metric(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    char magic[8]{};
+    uint32_t head[5]{};
+    f.read(magic, sizeof(magic));
+    f.read(reinterpret_cast<char*>(head), sizeof(head));
+    if (!f || std::memcmp(magic, "FGNODE01", 8) != 0 || head[4] > 1)
+        throw std::runtime_error("Cannot read node-codebook header: " + path);
+    return head[4] == 1 ? METRIC_IP : METRIC_L2;
+}
