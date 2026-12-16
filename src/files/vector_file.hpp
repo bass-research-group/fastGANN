@@ -9,6 +9,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "files/mapped_file.hpp"
 #include "fastgann/fastgann.hpp"
@@ -100,6 +101,16 @@ public:
     size_t stride() const { return stride_; }  // bytes from one row to the next
     /** @brief Row i as stored: dim floats, or dim bytes for Uint8. */
     const uint8_t* raw(size_t i) const { return first_ + i * stride_; }
+    /** @brief All rows as one n x dim array of the stored type T: the base's own, or `copy` filled from a file's rows, which
+     * carry their dimension. */
+    template <typename T>
+    const T* array(std::vector<T>& copy) const {
+        if (stride_ == dim_ * sizeof(T)) return reinterpret_cast<const T*>(first_);
+        copy.resize(n_ * dim_);
+#pragma omp parallel for schedule(static)
+        for (size_t i = 0; i < n_; ++i) std::memcpy(copy.data() + i * dim_, raw(i), dim_ * sizeof(T));
+        return copy.data();
+    }
     /** @brief Row i as dim floats. */
     void read(size_t i, float* out) const {
         const uint8_t* r = raw(i);

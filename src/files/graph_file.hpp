@@ -1,5 +1,6 @@
 #pragma once
-// The fixed-degree graph file: uint32 n, uint32 degree, then n x degree uint32 neighbor ids. Host-only.
+// The fixed-degree graph file: uint32 n, uint32 degree, then n x degree uint32 neighbor ids, 0xFFFFFFFF filling the rows
+// of nodes with fewer neighbors. Host-only.
 
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +10,9 @@
 #include <string>
 
 #include "files/mapped_file.hpp"
+
+/** @brief The largest graph degree a search takes. */
+constexpr int MAX_GRAPH_DEGREE = 64;
 
 /** @brief Read the degree from a graph file header (uint32 n, degree); throws when unreadable or zero. */
 inline int graph_degree(const std::string& path) {

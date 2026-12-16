@@ -111,13 +111,27 @@ enum class CacheRankMethod {
 };
 
 /**
- * @brief How build_graph builds a graph: SymphonyQG's builder, as for the fastGANN paper's graphs, with its defaults.
+ * @brief The builder of build_graph: SymphonyQG's, as for the fastGANN paper's graphs, DiskANN's Vamana, or cuVS's CAGRA
+ * on the GPU.
  */
+enum class GraphBuilder { SymphonyQG, DiskANN, CAGRA };
+
+/** @brief How build_graph builds a graph; a field that names builders applies to those only. */
 struct GraphParams {
-    int degree = 32;                      // out-degree of every node, a multiple of 32
-    int ef = 400;                         // candidates kept per node while it searches for neighbors
-    int iterations = 3;                   // refinement passes over all nodes, at least 2
+    int degree = 32;                      // neighbor ids per node: SymphonyQG a multiple of 32, the others 2 to 64
+    int ef = 400;                         // SymphonyQG, DiskANN: candidates kept per node while searching; DiskANN's L
+    int iterations = 3;                   // SymphonyQG: refinement passes over all nodes, at least 2
     int threads = 0;                      // CPU threads, 0 for all
+    float alpha = 1.2f;                   // DiskANN: pruning slack, at least 1; a larger one keeps longer edges
+    int intermediate_degree = 128;        // CAGRA: neighbors per node before pruning to degree
+};
+
+/** @brief The graph files of other systems that convert_graph reads. */
+enum class GraphFormat {
+    /** DiskANN's in-memory graph: what build_memory_index writes, not the SSD index of build_disk_index. */
+    DiskANN,
+    /** A CAGRA index saved by cuVS, or a NumPy .npy file of its n x degree uint32 graph. */
+    CAGRA,
 };
 
 /** @brief The cache rank's method and, for HopDegreePath, its rule. */
@@ -273,15 +287,36 @@ void build_cache_rank(const Vectors& vectors, const std::string& graph, const st
 /**
  * @brief Build a fixed-degree graph of the base vectors for L2 search and save it as a graph file (Shard::graph).
  *
- * The build runs SymphonyQG's builder (third_party/SymphonyQG) on the CPU, with all the base vectors as floats in
- * host memory. SymphonyQG seeds its random choices itself, so two builds give different graphs of the same quality.
- * The file is written under a temporary name and renamed, so a failed build leaves no partial graph.
+ * SymphonyQG's and DiskANN's builders (third_party/) run on the CPU, cuVS's CAGRA on the current GPU, all with the base
+ * vectors in host memory. Two builds give different graphs of the same quality. DiskANN's graph goes through
+ * convert_graph, from <path>.diskann, which is then removed. The file is written under a temporary name and renamed, so
+ * a failed build leaves no partial graph.
  *
- * @param vectors the base vectors, 33 to 2048 dimensions, more nodes than params.degree
+ * @param vectors the base vectors, more nodes than params.degree; SymphonyQG takes 33 to 2048 dimensions
  * @param path output graph file
- * @throws std::invalid_argument when params or the vectors are out of range, std::runtime_error on a file error
+ * @param builder whose graph to build
+ * @throws std::invalid_argument when params or the vectors are out of range, std::runtime_error on a file error, when
+ * the builder fails or when fastGANN was compiled without it
  */
+void build_graph(const Vectors& vectors, const std::string& path, GraphBuilder builder, const GraphParams& params = {});
+/** @brief Build SymphonyQG's graph, as build_graph(vectors, path, GraphBuilder::SymphonyQG, params). */
 void build_graph(const Vectors& vectors, const std::string& path, const GraphParams& params = {});
+
+/**
+ * @brief Convert a graph built by another system to a graph file (Shard::graph).
+ *
+ * Row i of the graph must be base vector i. Neighbors keep their order; a node with fewer than `degree` neighbors is
+ * filled up with 0xFFFFFFFF, which a search skips. The file is written under a temporary name and renamed, so a failed
+ * conversion leaves no partial graph.
+ *
+ * @param input the other system's graph file
+ * @param path output graph file
+ * @param format the format of input
+ * @param degree neighbor ids per node of the output, 2 to 64; 0 takes the largest degree in input
+ * @throws std::invalid_argument when a node has more than `degree` neighbors or degree is out of range,
+ * std::runtime_error when input is not a graph of that format or on a file error
+ */
+void convert_graph(const std::string& input, const std::string& path, GraphFormat format, int degree = 0);
 
 /** @brief Rows read from a file: n rows of dim values, row-major in data. */
 template <typename T>
