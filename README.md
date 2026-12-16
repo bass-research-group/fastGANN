@@ -74,26 +74,30 @@ python3 plot.py             # optional: the recall–QPS curve, sift/sift.png
 
 | Stage | What it does | API | Output |
 |---|---|---|---|
-| Graph | Builds a fixed-degree graph for L2 search with SymphonyQG's builder on the CPU | `build_graph(vectors, path, params)` | `.graph` |
+| Graph | Builds a fixed-degree graph for L2 search with SymphonyQG's or DiskANN's builder on the CPU or cuVS's CAGRA on the GPU, or converts a DiskANN or CAGRA graph you already have ([guide](third_party/GRAPHS.md)) | `build_graph(vectors, path, builder, params)`, `convert_graph(input, path, format)` | `.graph` |
 | Codebook | Quantizes the base vectors into RaBitQ or TurboQuant codes | `build_codebook(vectors, path, params)` | `.codebook` |
 | Cache rank | Orders the nodes an out-of-core GPU cache holds first; out-of-core only | `build_cache_rank(vectors, graph, path, params)` | `.hubrank` |
 | Load | Places each shard on its GPU, in memory or out-of-core | `Index::load(shards, params)` | `Index` |
 | Search | Searches a batch of queries for the `k` nearest neighbors per query | `index.search(queries, nq, params, ids, dists)` | IDs and distances |
 | Evaluate | Reads the queries and ground truth, and computes Recall@k | `read_vectors`, `read_groundtruth`, `recall` | Recall@k in percent |
 
-Save the graph, codebook and cache rank for reuse. A fixed-degree graph file starts with a `uint32` node count and a `uint32` degree, followed by node count × degree `uint32` neighbor IDs. Keep the graph, base vectors and codebook in the same node order. A load without a saved codebook builds one using `LoadParams::codebook`. An out-of-core shard builds a cache rank using `LoadParams::cache.rank` when no saved rank is supplied.
+Save the graph, codebook and cache rank for reuse. A fixed-degree graph file starts with a `uint32` node count and a `uint32` degree, followed by node count × degree `uint32` neighbor IDs, with `0xFFFFFFFF` filling the rows of nodes with fewer neighbors. Keep the graph, base vectors and codebook in the same node order. A load without a saved codebook builds one using `LoadParams::codebook`. An out-of-core shard builds a cache rank using `LoadParams::cache.rank` when no saved rank is supplied.
 
 ## Parameters
 
 The C++ and Python APIs use the same parameter defaults.
 
+`build_graph` takes the builder by name: `"symphonyqg"` (the default), `"diskann"` or `"cagra"` in Python, `GraphBuilder::SymphonyQG`, `DiskANN` or `CAGRA` in C++.
+
 `GraphParams` (`build_graph`)
 
 | Field | Default | Description |
 |---|---|---|
-| `degree` | 32 | out-degree of every node, a multiple of 32 |
-| `ef` | 400 | candidates kept per node while it searches for neighbors |
-| `iterations` | 3 | refinement passes over all nodes, at least 2 |
+| `degree` | 32 | neighbor IDs per node: a multiple of 32 for `SymphonyQG`, 2 to 64 for the others |
+| `ef` | 400 | `SymphonyQG`, `DiskANN`: candidates kept per node while it searches for neighbors |
+| `iterations` | 3 | `SymphonyQG`: refinement passes over all nodes, at least 2 |
+| `alpha` | 1.2 | `DiskANN`: pruning slack, at least 1; a larger one keeps longer edges |
+| `intermediate_degree` | 128 | `CAGRA`: neighbors per node before pruning to `degree` |
 | `threads` | 0 | CPU threads, 0 for all |
 
 `CodebookParams` (`build_codebook`, or a load without a saved codebook)

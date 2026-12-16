@@ -77,7 +77,7 @@ inline fastgann::CacheRankParams cache_rank_params() {
 
 [`python/sift_files.py`](python/sift_files.py) sets the same values under the same names described in [Parameters](../README.md#parameters).
 
-To reuse a graph built elsewhere, put it at `sift/sift.deg32.graph`. The file starts with a `uint32` node count and `uint32` degree, followed by node count × degree `uint32` neighbor IDs.
+To reuse a graph built elsewhere, put it at `sift/sift.deg32.graph`. The file starts with a `uint32` node count and `uint32` degree, followed by node count × degree `uint32` neighbor IDs. Refer to [Building and converting graphs](../third_party/GRAPHS.md) on how to build and convert DiskANN and CAGRA graphs.
 
 With `bits = 0`, fastGANN automatically selects the best bit length for the current dataset, which is 4 bit for SIFT1M. To build a codebook on every load, leave `shard.codebook` empty in step 4 and set `load_params.codebook` to your `CodebookParams`.
 
