@@ -70,7 +70,7 @@ The names are `"symphonyqg"`, `"diskann"` and `"cagra"`.
 | `ef` | 400 | candidates kept per node | the same; DiskANN's `L` | not used |
 | `iterations` | 3 | refinement passes, at least 2 | not used | not used |
 | `alpha` | 1.2 | not used | pruning slack, at least 1; a larger one keeps longer edges | not used |
-| `intermediate_degree` | 128 | not used | not used | neighbors per node before pruning; at least `degree` |
+| `intermediate_degree` | 128 | not used | not used | neighbors per node before pruning; at least `degree` and below the number of vectors |
 | `threads` | 0 | CPU threads, 0 for all | the same | the same, for the steps on the CPU |
 
 SymphonyQG takes vectors of 33 to 2048 dimensions. DiskANN and CAGRA have no such limit. All build for L2 distance.

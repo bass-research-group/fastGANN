@@ -9,7 +9,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -20,6 +19,7 @@
 #include "files/cagra_file.hpp"
 #include "files/diskann_file.hpp"
 #include "files/graph_file.hpp"
+#include "files/output_file.hpp"
 #include "files/rank_file.hpp"
 #include "files/vector_file.hpp"
 #include "graph/builders.hpp"
@@ -31,22 +31,7 @@ namespace fastgann {
 
 void build_codebook(const Vectors& vectors, const std::string& path, const CodebookParams& params) {
     const std::vector<char> image = codebook_image(vectors, params);
-    // written under a temporary name, then renamed, so a failed write leaves no partial codebook
-    const std::string tmp = path + ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) throw std::runtime_error("Cannot write " + tmp);
-        f.write(image.data(), static_cast<std::streamsize>(image.size()));
-        if (!f.flush()) {
-            f.close();
-            std::remove(tmp.c_str());
-            throw std::runtime_error("Write failed: " + tmp);
-        }
-    }
-    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-        std::remove(tmp.c_str());
-        throw std::runtime_error("Cannot rename " + tmp + " to " + path);
-    }
+    write_file(path, [&](std::ofstream& f) { f.write(image.data(), static_cast<std::streamsize>(image.size())); });
 }
 
 void build_cache_rank(const Vectors& vectors, const std::string& graph, const std::string& path,

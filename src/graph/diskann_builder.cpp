@@ -1,7 +1,3 @@
-#include <stdlib.h>
-#include <unistd.h>
-
-#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -9,6 +5,7 @@
 
 #include "common/log.hpp"
 #include "files/graph_file.hpp"
+#include "files/output_file.hpp"
 #include "graph/builders.hpp"
 #include "index.h"
 
@@ -51,33 +48,22 @@ struct DiskannLog {
     ~DiskannLog() { diskann::SetCustomLogger(nullptr); }
 };
 
-/** @brief A new empty file named `prefix` and six random characters, removed on scope exit. */
-struct TemporaryFile {
-    std::string path;
-    explicit TemporaryFile(const std::string& prefix) : path(prefix + "XXXXXX") {
-        const int file = mkstemp(path.data());
-        if (file < 0) throw std::runtime_error("Cannot create a temporary file " + path);
-        close(file);
-    }
-    ~TemporaryFile() { std::remove(path.c_str()); }
-};
-
 }  // namespace
 
 void build_diskann(const BaseRows& base, const std::string& path, const fastgann::GraphParams& params, int threads) {
     if (params.degree < 2 || params.degree > MAX_GRAPH_DEGREE) {
         throw std::invalid_argument("DiskANN's graph degree must be 2 to 64, not " + std::to_string(params.degree));
     }
-    const TemporaryFile native(path + ".diskann.");
+    const TemporaryFile native(path + ".diskann");
     {
         static std::mutex mutex;  // one build at a time, as DiskANN has one logger for the process
         const std::lock_guard lock(mutex);
         const DiskannLog log;
         if (base.bytes()) {
-            build<uint8_t>(base, params, threads, native.path);
+            build<uint8_t>(base, params, threads, native.path());
         } else {
-            build<float>(base, params, threads, native.path);
+            build<float>(base, params, threads, native.path());
         }
     }
-    fastgann::convert_graph(native.path, path, fastgann::GraphFormat::DiskANN, params.degree);
+    fastgann::convert_graph(native.path(), path, fastgann::GraphFormat::DiskANN, params.degree);
 }

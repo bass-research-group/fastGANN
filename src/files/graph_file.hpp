@@ -4,12 +4,12 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <fstream>
 #include <stdexcept>
 #include <string>
 
 #include "files/mapped_file.hpp"
+#include "files/output_file.hpp"
 
 /** @brief The largest graph degree a search takes. */
 constexpr int MAX_GRAPH_DEGREE = 64;
@@ -48,7 +48,7 @@ private:
 };
 
 /**
- * @brief Write a graph file, under a temporary name then renamed, so a failed write leaves no partial graph.
+ * @brief Write a graph file; a failed write leaves no partial graph.
  * @param path output file
  * @param nodes node count
  * @param degree neighbor ids per node
@@ -56,23 +56,11 @@ private:
  */
 template <typename Row>
 void write_graph(const std::string& path, uint32_t nodes, uint32_t degree, Row row) {
-    const std::string tmp = path + ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) throw std::runtime_error("Cannot write " + tmp);
+    write_file(path, [&](std::ofstream& f) {
         const uint32_t head[2] = {nodes, degree};
         f.write(reinterpret_cast<const char*>(head), sizeof(head));
         for (uint32_t u = 0; u < nodes && f; ++u) {
             f.write(reinterpret_cast<const char*>(row(u)), static_cast<std::streamsize>(degree * sizeof(uint32_t)));
         }
-        if (!f.flush()) {
-            f.close();
-            std::remove(tmp.c_str());
-            throw std::runtime_error("Write failed: " + tmp);
-        }
-    }
-    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-        std::remove(tmp.c_str());
-        throw std::runtime_error("Cannot rename " + tmp + " to " + path);
-    }
+    });
 }

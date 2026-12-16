@@ -125,7 +125,7 @@ struct GraphParams {
     int iterations = 3;                   // SymphonyQG: refinement passes over all nodes, at least 2
     int threads = 0;                      // CPU threads, 0 for all
     float alpha = 1.2f;                   // DiskANN: pruning slack, at least 1; a larger one keeps longer edges
-    int intermediate_degree = 128;        // CAGRA: neighbors per node before pruning to degree
+    int intermediate_degree = 128;        // CAGRA: neighbors per node before pruning; at least degree, below n
 };
 
 /** @brief The graph files of other systems that convert_graph reads. */

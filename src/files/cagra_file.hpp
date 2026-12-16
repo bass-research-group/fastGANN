@@ -41,7 +41,9 @@ public:
         if (index) {
             const size_t next = data_ + nodes_ * slots_ * sizeof(uint32_t);
             const Array flags = read_array(next, fail);
-            if (!flags.shape.empty() || flags.item_bytes > file_.size() - flags.data) fail("no content flags after the graph");
+            if (!flags.shape.empty() || flags.type != "<u4" || flags.item_bytes > file_.size() - flags.data) {
+                fail("no uint32 content flags after the graph");
+            }
             if (file_.data()[flags.data] & SOURCE_IDS) fail("its rows are reordered, with separate source ids");
         }
         // [3] the neighbor ids

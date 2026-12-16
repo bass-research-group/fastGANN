@@ -98,7 +98,7 @@ The C++ and Python APIs use the same parameter defaults.
 | `ef` | 400 | `SymphonyQG`, `DiskANN`: candidates kept per node while it searches for neighbors |
 | `iterations` | 3 | `SymphonyQG`: refinement passes over all nodes, at least 2 |
 | `alpha` | 1.2 | `DiskANN`: pruning slack, at least 1; a larger one keeps longer edges |
-| `intermediate_degree` | 128 | `CAGRA`: neighbors per node before pruning to `degree` |
+| `intermediate_degree` | 128 | `CAGRA`: neighbors per node before pruning to `degree`; at least `degree` and below the number of vectors |
 | `threads` | 0 | CPU threads, 0 for all |
 
 `CodebookParams` (`build_codebook`, or a load without a saved codebook)
