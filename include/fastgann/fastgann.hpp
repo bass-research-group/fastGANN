@@ -88,7 +88,9 @@ struct Shard {
 /** @brief How build_codebook, or a load without a saved codebook, quantizes the base vectors. */
 struct CodebookParams {
     Quantizer quantizer = Quantizer::RaBitQ;
-    int bits = 0;                         // 0: model_bits; else RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6
+    /** @brief 0: model_bits; else RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6. RaBitQ 6 and TurboQuant search only
+     * degree-32 graphs of Float32 vectors. */
+    int bits = 0;
     Metric metric = Metric::L2;           // TurboQuant: L2 only
 };
 
@@ -118,7 +120,7 @@ enum class GraphBuilder { SymphonyQG, DiskANN, CAGRA };
 
 /** @brief How build_graph builds a graph; a field that names builders applies to those only. */
 struct GraphParams {
-    int degree = 32;                      // neighbor ids per node: SymphonyQG a multiple of 32, the others 2 to 64
+    int degree = 32;                      // neighbor ids per node: SymphonyQG 32 or 64, the others 2 to 64
     int ef = 400;                         // SymphonyQG, DiskANN: candidates kept per node while searching; DiskANN's L
     int iterations = 3;                   // SymphonyQG: refinement passes over all nodes, at least 2
     int threads = 0;                      // CPU threads, 0 for all
@@ -289,8 +291,8 @@ void build_cache_rank(const Vectors& vectors, const std::string& graph, const st
  *
  * SymphonyQG's and DiskANN's builders (third_party/) run on the CPU, cuVS's CAGRA on the current GPU, all with the base
  * vectors in host memory. Two builds give different graphs of the same quality. DiskANN's graph goes through
- * convert_graph, from <path>.diskann, which is then removed. The file is written under a temporary name and renamed, so
- * a failed build leaves no partial graph.
+ * convert_graph, from a temporary file next to <path>, and DiskANN builds in one process run one at a time. The file is
+ * written under a temporary name and renamed, so a failed build leaves no partial graph.
  *
  * @param vectors the base vectors, more nodes than params.degree; SymphonyQG takes 33 to 2048 dimensions
  * @param path output graph file

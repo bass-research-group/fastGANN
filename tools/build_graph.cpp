@@ -13,8 +13,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "Usage: %s <base.fvecs|base.bvecs> <out.graph> [symphonyqg|diskann|cagra] [degree] [ef]\n"
                      "          [iterations] [threads] [-alpha A] [-intermediate D]\n"
-                     "  An L2 graph by SymphonyQG's builder (the default), DiskANN's or CAGRA's: degree (default 32) a\n"
-                     "  multiple of 32, or 2 to 64 for the others; ef (default 400) candidates per node, not used by CAGRA;\n"
+                     "  An L2 graph by SymphonyQG's builder (the default), DiskANN's or CAGRA's: degree (default 32) is 32 or\n"
+                     "  64 for SymphonyQG, 2 to 64 for the others; ef (default 400) candidates per node, not used by CAGRA;\n"
                      "  iterations (default 3) SymphonyQG's refinement passes; threads (default 0: all CPU threads);\n"
                      "  alpha (default 1.2) DiskANN's pruning slack; intermediate (default 128) CAGRA's degree before\n"
                      "  pruning.\n",

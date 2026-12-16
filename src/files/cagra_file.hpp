@@ -4,6 +4,7 @@
 // A saved index is a 4-byte data type, then NumPy arrays back to back: a few scalars (which ones differs between cuVS
 // versions), the n x degree uint32 graph, a scalar of content flags, then the vectors if they were saved with it.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -31,40 +32,46 @@ public:
         }
         if (array.shape.size() != 2 || array.type != "<u4" || array.fortran) fail("no row-major uint32 graph of two dimensions");
         nodes_ = array.shape[0];
-        degree_ = array.shape[1];
+        slots_ = array.shape[1];
         const size_t available = (file_.size() - array.data) / sizeof(uint32_t);
-        if (nodes_ == 0 || degree_ == 0 || degree_ > available / nodes_) fail("the graph runs past the end");
+        if (nodes_ == 0 || slots_ == 0 || slots_ > available / nodes_) fail("the graph runs past the end");
         data_ = array.data;
 
         // [2] an index whose rows were reordered carries their original ids
         if (index) {
-            const size_t next = data_ + nodes_ * degree_ * sizeof(uint32_t);
+            const size_t next = data_ + nodes_ * slots_ * sizeof(uint32_t);
             const Array flags = read_array(next, fail);
-            if (!flags.shape.empty()) fail("no content flags after the graph");
+            if (!flags.shape.empty() || flags.item_bytes > file_.size() - flags.data) fail("no content flags after the graph");
             if (file_.data()[flags.data] & SOURCE_IDS) fail("its rows are reordered, with separate source ids");
         }
         // [3] the neighbor ids
-        std::vector<uint32_t> ids(degree_);
+        std::vector<uint32_t> ids(slots_);
         for (size_t u = 0; u < nodes_; ++u) {
-            copy_row(u, ids.data());
-            for (const uint32_t id : ids) {
-                if (id < nodes_ || id == NO_NEIGHBOR) continue;
-                fail("neighbor id " + std::to_string(id) + " of " + std::to_string(nodes_) + " nodes");
+            const size_t count = copy_row(u, ids.data());
+            for (size_t i = 0; i < count; ++i) {
+                if (ids[i] >= nodes_) fail("neighbor id " + std::to_string(ids[i]) + " of " + std::to_string(nodes_) + " nodes");
             }
+            degree_ = std::max(degree_, count);
         }
     }
 
-    /** @brief How cuVS marks an unused slot of a row. */
-    static constexpr uint32_t NO_NEIGHBOR = UINT32_MAX;
-
     size_t nodes() const { return nodes_; }
+    /** @brief The largest neighbor count of a node, without the unused slots of its row. */
     size_t degree() const { return degree_; }
-    /** @brief Node u's degree neighbor ids; the file need not align them. */
-    void copy_row(size_t u, uint32_t* out) const {
-        std::memcpy(out, file_.data() + data_ + u * degree_ * sizeof(uint32_t), degree_ * sizeof(uint32_t));
+    /** @brief Write node u's neighbor ids, at most degree(), and return their count; the file need not align them. */
+    size_t copy_row(size_t u, uint32_t* out) const {
+        const uint8_t* row = file_.data() + data_ + u * slots_ * sizeof(uint32_t);
+        size_t count = 0;
+        for (size_t i = 0; i < slots_; ++i) {
+            uint32_t id;
+            std::memcpy(&id, row + i * sizeof(uint32_t), sizeof(id));
+            if (id != NO_NEIGHBOR) out[count++] = id;
+        }
+        return count;
     }
 
 private:
+    static constexpr uint32_t NO_NEIGHBOR = UINT32_MAX;  // how cuVS marks an unused slot of a row
     static constexpr size_t DTYPE_BYTES = 4;
     static constexpr uint8_t SOURCE_IDS = 2;
     static constexpr char MAGIC[] = "\x93NUMPY";
@@ -120,6 +127,7 @@ private:
 
     MappedFile file_;
     size_t nodes_ = 0;
+    size_t slots_ = 0;  // ids per row in the file
     size_t degree_ = 0;
     size_t data_ = 0;
 };

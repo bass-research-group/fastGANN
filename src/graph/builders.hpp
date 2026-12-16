@@ -1,6 +1,6 @@
 #pragma once
-// The graph builders behind build_graph, free of the third-party headers each one uses. Every builder checks its own
-// settings, builds from the base vectors and writes a graph file (files/graph_file.hpp). Host-only.
+// The graph builders behind build_graph, free of the third-party headers each one uses. Every builder checks its
+// degree, builds from the base vectors and writes a graph file (files/graph_file.hpp). Host-only.
 
 #include <string>
 
@@ -18,8 +18,8 @@ void build_symphonyqg(const BaseRows& base, const std::string& path, const fastg
 
 /**
  * @brief Build a Vamana graph on the CPU with DiskANN; compiled with FASTGANN_DISKANN.
- * @param path output graph file; DiskANN saves its own format to <path>.diskann, removed after the conversion
- * @param params degree (DiskANN's R), ef (its L) and alpha
+ * @param path output graph file; DiskANN saves its own format to a temporary file next to it
+ * @param params degree (DiskANN's R), ef (its L) and alpha, which build_graph checks
  * @param threads OpenMP threads, left set
  * @throws std::invalid_argument when params are out of range, std::exception when DiskANN fails
  */

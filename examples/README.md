@@ -50,7 +50,7 @@ inline fastgann::Vectors base() {
 
 inline fastgann::GraphParams graph_params() {
     fastgann::GraphParams params;
-    params.degree = 32;     // out-degree of each node, a multiple of 32
+    params.degree = 32;     // out-degree of each node, 32 or 64
     params.ef = 400;        // candidates kept per node during graph construction
     params.iterations = 3;  // refinement passes over all nodes, at least 2
     params.threads = 0;     // CPU threads, 0 for all

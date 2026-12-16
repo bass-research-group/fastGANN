@@ -9,9 +9,8 @@
 #include "symqglib/qg/qg_builder.hpp"
 
 void build_symphonyqg(const BaseRows& base, const std::string& path, const fastgann::GraphParams& params, int threads) {
-    if (params.degree < 32 || params.degree % 32 != 0) {
-        throw std::invalid_argument("SymphonyQG's graph degree must be a positive multiple of 32, not " +
-                                    std::to_string(params.degree));
+    if (params.degree < 32 || params.degree > MAX_GRAPH_DEGREE || params.degree % 32 != 0) {
+        throw std::invalid_argument("SymphonyQG's graph degree must be 32 or 64, not " + std::to_string(params.degree));
     }
     if (params.iterations < 2) throw std::invalid_argument("Graph iterations must be at least 2");
     const size_t n = base.count();

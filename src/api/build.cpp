@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -82,7 +83,11 @@ void build_graph(const Vectors& vectors, const std::string& path, const GraphPar
 }
 
 void build_graph(const Vectors& vectors, const std::string& path, GraphBuilder builder, const GraphParams& params) {
-    if (params.ef <= 0) throw std::invalid_argument("Graph ef must be positive");
+    if (builder != GraphBuilder::CAGRA && params.ef <= 0) throw std::invalid_argument("Graph ef must be positive");
+    // checked here, as DiskANN's builder compiles with -Ofast, which assumes there is no NaN or infinity
+    if (builder == GraphBuilder::DiskANN && !(std::isfinite(params.alpha) && params.alpha >= 1.0f)) {
+        throw std::invalid_argument("Graph alpha must be a finite number of at least 1");
+    }
     if (params.threads < 0) throw std::invalid_argument("Graph threads must be 0 (all) or positive");
     const BaseRows base(vectors);
     const size_t n = base.count();
@@ -131,6 +136,7 @@ void convert_graph(const std::string& input, const std::string& path, GraphForma
     }
     // copy_row(u, out) writes node u's neighbors, at most `largest`, and returns their count; called in node order
     const auto convert = [&](size_t nodes, size_t largest, auto copy_row) {
+        if (nodes == 0 || largest == 0) throw std::runtime_error("The graph has no edges: " + input);
         const size_t width = degree != 0 ? static_cast<size_t>(degree) : largest;
         if (largest > width || width < 2 || width > MAX_GRAPH_DEGREE) {
             throw std::invalid_argument("The graph has up to " + std::to_string(largest) + " neighbors per node; " +
@@ -161,10 +167,7 @@ void convert_graph(const std::string& input, const std::string& path, GraphForma
         });
     } else if (format == GraphFormat::CAGRA) {
         const CagraGraph graph(input);
-        convert(graph.nodes(), graph.degree(), [&](uint32_t u, uint32_t* out) {
-            graph.copy_row(u, out);
-            return static_cast<size_t>(std::remove(out, out + graph.degree(), CagraGraph::NO_NEIGHBOR) - out);
-        });
+        convert(graph.nodes(), graph.degree(), [&](uint32_t u, uint32_t* out) { return graph.copy_row(u, out); });
     } else {
         throw std::invalid_argument("Unknown graph format");
     }

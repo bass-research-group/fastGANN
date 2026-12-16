@@ -66,7 +66,7 @@ The names are `"symphonyqg"`, `"diskann"` and `"cagra"`.
 
 | Field | Default | SymphonyQG | DiskANN | CAGRA |
 |---|---|---|---|---|
-| `degree` | 32 | a multiple of 32 | 2 to 64; DiskANN's `R` | 2 to 64; cuVS's `graph_degree` |
+| `degree` | 32 | 32 or 64 | 2 to 64; DiskANN's `R` | 2 to 64; cuVS's `graph_degree` |
 | `ef` | 400 | candidates kept per node | the same; DiskANN's `L` | not used |
 | `iterations` | 3 | refinement passes, at least 2 | not used | not used |
 | `alpha` | 1.2 | not used | pruning slack, at least 1; a larger one keeps longer edges | not used |
@@ -74,6 +74,8 @@ The names are `"symphonyqg"`, `"diskann"` and `"cagra"`.
 | `threads` | 0 | CPU threads, 0 for all | the same | the same, for the steps on the CPU |
 
 SymphonyQG takes vectors of 33 to 2048 dimensions. DiskANN and CAGRA have no such limit. All build for L2 distance.
+
+Use degree 32 if you plan to search with 6-bit RaBitQ or TurboQuant. They do not support other degrees.
 
 ## Convert a DiskANN graph
 

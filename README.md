@@ -94,7 +94,7 @@ The C++ and Python APIs use the same parameter defaults.
 
 | Field | Default | Description |
 |---|---|---|
-| `degree` | 32 | neighbor IDs per node: a multiple of 32 for `SymphonyQG`, 2 to 64 for the others |
+| `degree` | 32 | neighbor IDs per node: 32 or 64 for `SymphonyQG`, 2 to 64 for the others |
 | `ef` | 400 | `SymphonyQG`, `DiskANN`: candidates kept per node while it searches for neighbors |
 | `iterations` | 3 | `SymphonyQG`: refinement passes over all nodes, at least 2 |
 | `alpha` | 1.2 | `DiskANN`: pruning slack, at least 1; a larger one keeps longer edges |
@@ -106,7 +106,7 @@ The C++ and Python APIs use the same parameter defaults.
 | Field | Default | Description |
 |---|---|---|
 | `quantizer` | `RaBitQ` | `RaBitQ` or `TurboQuant` |
-| `bits` | 0 | 0 for auto; else RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6 |
+| `bits` | 0 | 0 for auto; else RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6. RaBitQ 6 and TurboQuant need a degree-32 graph and `float32` vectors. |
 | `metric` | `L2` | `L2` or `InnerProduct` (RaBitQ only) |
 
 `CacheRankParams` (`build_cache_rank`, and `LoadParams::cache.rank`)
