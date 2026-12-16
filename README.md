@@ -14,8 +14,9 @@ fastGANN is an ultra-fast approximate nearest neighbor search (ANNS) system on G
 ## Why fastGANN?
 
 - **Ultra-fast search.** fastGANN is 6.5× faster than cuVS/CAGRA at 95% recall@100 across various million-scale datasets (SIFT, DEEP, GIST, etc.) on an L40S GPU.
-- **Billion-scale beyond GPU memory.** fastGANN supports out-of-core and multi-GPU search, and achieves >1M search throughput at 95% recall@100 for billion-scale SIFT1B and DEEP1B datasets using four H200 GPUs.
+- **Billion-scale beyond GPU memory.** fastGANN supports out-of-core and multi-GPU search, and achieves >1M QPS search throughput at 95% recall@100 for billion-scale SIFT1B and DEEP1B datasets using four H200 GPUs.
 - **No per-dataset tuning.** fastGANN adjusts its runtime parameters (pruning aggressiveness and speculation width) during each search, reaching near-static-optimal performance without manual tuning.
+- **Various graph and quantizer support.** – Build graphs with SymphonyQG, DiskANN, or CAGRA, or import existing graphs and pair them with RaBitQ or TurboQuant for GPU-accelerated search.
 - **The whole pipeline in one library.** Graph, codebook and cache-rank construction alongside search, with C++ and Python APIs.
 
 ## Quick start
