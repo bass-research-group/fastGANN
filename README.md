@@ -106,7 +106,7 @@ The C++ and Python APIs use the same parameter defaults.
 | Field | Default | Description |
 |---|---|---|
 | `quantizer` | `RaBitQ` | `RaBitQ` or `TurboQuant` |
-| `bits` | 0 | 0 for auto; else RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6. RaBitQ 6 and TurboQuant need a degree-32 graph and `float32` vectors. |
+| `bits` | 0 | 0 for auto; else RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6 |
 | `metric` | `L2` | `L2` or `InnerProduct` (RaBitQ only) |
 
 `CacheRankParams` (`build_cache_rank`, and `LoadParams::cache.rank`)

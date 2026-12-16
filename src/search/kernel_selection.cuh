@@ -52,8 +52,8 @@ static SearchKernel pick_shape(int code_dims, NEXT next) {
 /**
  * @brief Whether a combination is compiled.
  *
- * RaBitQ 1/2/4/8 at degree 32 or runtime, float or uint8 rows; SEARCH_SHAPES for RaBitQ float rows; 6-bit RaBitQ and
- * MSE-only TurboQuant at degree 32, float rows. Every instance serves split slots and packed records (node_load).
+ * Every width of both quantizers (node_valid) at degree 32 or runtime, float or uint8 rows; SEARCH_SHAPES for RaBitQ
+ * float rows. Every instance serves split slots and packed records (node_load).
  * CODEDIM and DEGREE are 0 for runtime; byte means the rows store the raw vector as uint8.
  */
 template <QuantType QUANT, int BITS, int CODEDIM, int DEGREE, bool byte>
@@ -65,10 +65,7 @@ static constexpr bool compiled() {
         for (const auto& shape : SEARCH_SHAPES) shaped |= shape[0] == BITS && shape[1] == CODEDIM;
         if (!shaped) return false;
     }
-    if (QUANT == QUANT_RBQ && (BITS == 1 || BITS == 2 || BITS == 4 || BITS == 8)) return true;
-    if ((QUANT == QUANT_RBQ && BITS == 6) || (QUANT == QUANT_TBM && (BITS == 2 || BITS == 4 || BITS == 6)))
-        return DEGREE == 32 && !byte;
-    return false;
+    return node_valid(QUANT, BITS);
 }
 
 /**

@@ -75,8 +75,6 @@ The names are `"symphonyqg"`, `"diskann"` and `"cagra"`.
 
 SymphonyQG takes vectors of 33 to 2048 dimensions. DiskANN and CAGRA have no such limit. All build for L2 distance.
 
-Use degree 32 if you plan to search with 6-bit RaBitQ or TurboQuant. They do not support other degrees.
-
 ## Convert a DiskANN graph
 
 ### Where the file comes from

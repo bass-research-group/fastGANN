@@ -88,9 +88,7 @@ struct Shard {
 /** @brief How build_codebook, or a load without a saved codebook, quantizes the base vectors. */
 struct CodebookParams {
     Quantizer quantizer = Quantizer::RaBitQ;
-    /** @brief 0: model_bits; else RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6. RaBitQ 6 and TurboQuant search only
-     * degree-32 graphs of Float32 vectors. */
-    int bits = 0;
+    int bits = 0;                         // 0: model_bits; else RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6
     Metric metric = Metric::L2;           // TurboQuant: L2 only
 };
 
