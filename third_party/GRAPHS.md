@@ -8,7 +8,7 @@ fastGANN can build a graph for you, or convert an existing graph into the format
 | [DiskANN](https://github.com/microsoft/DiskANN/tree/cpp_main) (Vamana) | yes | yes, its in-memory graph |
 | [CAGRA](https://github.com/rapidsai/cuvs) (cuVS) | yes, on the GPU, if compiled in | yes, an index saved by cuVS or a `.npy` graph |
 
-All give a `.graph` file. The rest of the [pipeline](../README.md#the-pipeline), codebook, cache rank, load and search, is the same for every graph.
+All give a `.graph` file. The rest of the [pipeline](../README.md#-the-pipeline), codebook, cache rank, load and search, is the same for every graph.
 
 ## Setup
 

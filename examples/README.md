@@ -75,7 +75,7 @@ inline fastgann::CacheRankParams cache_rank_params() {
 }
 ```
 
-[`python/sift_files.py`](python/sift_files.py) sets the same values under the same names described in [Parameters](../README.md#parameters).
+[`python/sift_files.py`](python/sift_files.py) sets the same values under the same names described in [Parameters](../README.md#-parameters).
 
 To reuse a graph built elsewhere, put it at `sift/sift.deg32.graph`. The file starts with a `uint32` node count and `uint32` degree, followed by node count × degree `uint32` neighbor IDs. Refer to [Building and converting graphs](../third_party/GRAPHS.md) on how to build and convert DiskANN and CAGRA graphs.
 
