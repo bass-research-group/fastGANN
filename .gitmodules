@@ -1,3 +1,16 @@
 [submodule "third_party/SymphonyQG"]
 	path = third_party/SymphonyQG
 	url = https://github.com/gouyt13/SymphonyQG.git
+[submodule "third_party/DiskANN"]
+	path = third_party/DiskANN
+	url = https://github.com/microsoft/DiskANN.git
+	branch = cpp_main
+[submodule "third_party/cuvs"]
+	path = third_party/cuvs
+	url = https://github.com/rapidsai/cuvs.git
+	shallow = true
+[submodule "third_party/cuvs_rabitq"]
+	path = third_party/cuvs_rabitq
+	url = https://github.com/Stardust-SJF/cuvs_rabitq.git
+	branch = cuvs_ivf_rabitq
+	shallow = true

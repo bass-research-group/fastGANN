@@ -1,13 +1,14 @@
-// The build steps of the public API (include/fastgann/fastgann.hpp) that write files: the codebook, the cache rank and
-// the graph. Host-only.
+// The build steps of the public API (include/fastgann/fastgann.hpp) that write files: the codebook, the cache rank, and
+// the graph, built or converted. Host-only.
 
 #include "fastgann/fastgann.hpp"
 
 #include <omp.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -15,35 +16,22 @@
 
 #include "common/log.hpp"
 #include "common/types.hpp"
+#include "files/cagra_file.hpp"
+#include "files/diskann_file.hpp"
 #include "files/graph_file.hpp"
+#include "files/output_file.hpp"
 #include "files/rank_file.hpp"
 #include "files/vector_file.hpp"
+#include "graph/builders.hpp"
 #include "index/entry.hpp"
 #include "out_of_core/cache_rank.hpp"
 #include "quant/codebook.hpp"
-#include "symqglib/qg/qg.hpp"
-#include "symqglib/qg/qg_builder.hpp"
 
 namespace fastgann {
 
 void build_codebook(const Vectors& vectors, const std::string& path, const CodebookParams& params) {
     const std::vector<char> image = codebook_image(vectors, params);
-    // written under a temporary name, then renamed, so a failed write leaves no partial codebook
-    const std::string tmp = path + ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) throw std::runtime_error("Cannot write " + tmp);
-        f.write(image.data(), static_cast<std::streamsize>(image.size()));
-        if (!f.flush()) {
-            f.close();
-            std::remove(tmp.c_str());
-            throw std::runtime_error("Write failed: " + tmp);
-        }
-    }
-    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-        std::remove(tmp.c_str());
-        throw std::runtime_error("Cannot rename " + tmp + " to " + path);
-    }
+    write_file(path, [&](std::ofstream& f) { f.write(image.data(), static_cast<std::streamsize>(image.size())); });
 }
 
 void build_cache_rank(const Vectors& vectors, const std::string& graph, const std::string& path,
@@ -68,7 +56,7 @@ void build_cache_rank(const Vectors& vectors, const std::string& graph, const st
 }
 
 namespace {
-/** @brief Restore the process's OpenMP thread count on scope exit; SymphonyQG's builder sets it for the build. */
+/** @brief Restore the process's OpenMP thread count on scope exit; the graph builders set it for the build. */
 struct OmpThreads {
     int saved = omp_get_max_threads();
     ~OmpThreads() { omp_set_num_threads(saved); }
@@ -76,41 +64,98 @@ struct OmpThreads {
 }  // namespace
 
 void build_graph(const Vectors& vectors, const std::string& path, const GraphParams& params) {
-    if (params.degree < 32 || params.degree % 32 != 0) {
-        throw std::invalid_argument("Graph degree must be a positive multiple of 32, not " + std::to_string(params.degree));
+    build_graph(vectors, path, GraphBuilder::SymphonyQG, params);
+}
+
+void build_graph(const Vectors& vectors, const std::string& path, GraphBuilder builder, const GraphParams& params) {
+    if (builder != GraphBuilder::CAGRA && params.ef <= 0) throw std::invalid_argument("Graph ef must be positive");
+    // checked here, as DiskANN's builder compiles with -Ofast, which assumes there is no NaN or infinity
+    if (builder == GraphBuilder::DiskANN && !(std::isfinite(params.alpha) && params.alpha >= 1.0f)) {
+        throw std::invalid_argument("Graph alpha must be a finite number of at least 1");
     }
-    if (params.ef <= 0) throw std::invalid_argument("Graph ef must be positive");
-    if (params.iterations < 2) throw std::invalid_argument("Graph iterations must be at least 2");
     if (params.threads < 0) throw std::invalid_argument("Graph threads must be 0 (all) or positive");
     const BaseRows base(vectors);
     const size_t n = base.count();
-    const size_t dim = base.dim();
-    if (dim < 33 || dim > 2048) {
-        throw std::invalid_argument("SymphonyQG builds graphs of 33 to 2048 dimensions, not " + std::to_string(dim));
+    if (params.degree > 0 && n <= static_cast<size_t>(params.degree)) {
+        throw std::invalid_argument("The graph needs more nodes than its degree");
     }
-    if (n <= static_cast<size_t>(params.degree)) throw std::invalid_argument("The graph needs more nodes than its degree");
     if (n > UINT32_MAX) throw std::invalid_argument("The graph file takes at most 2^32 - 1 nodes");
 
-    // [1] SymphonyQG's builder over the base as one n x dim float array (uint8 rows widened); the graph keeps its own
-    // copy of the rows, so the array goes once the build ends
     const auto start = std::chrono::steady_clock::now();
     const OmpThreads omp_threads;
-    const size_t threads = params.threads > 0 ? static_cast<size_t>(params.threads) : static_cast<size_t>(omp_threads.saved);
-    symqg::QuantizedGraph graph(n, static_cast<size_t>(params.degree), dim);
-    {
-        std::vector<float> rows(n * dim);
-#pragma omp parallel for schedule(static)
-        for (size_t i = 0; i < n; ++i) base.read(i, rows.data() + i * dim);
-        symqg::QGBuilder builder(graph, static_cast<uint32_t>(params.ef), rows.data(), threads);
-        builder.build(static_cast<size_t>(params.iterations));
+    const int threads = params.threads > 0 ? params.threads : omp_threads.saved;
+    std::string built;
+    switch (builder) {
+        case GraphBuilder::SymphonyQG:
+            build_symphonyqg(base, path, params, threads);
+            built = "SymphonyQG degree " + std::to_string(params.degree) + ", ef " + std::to_string(params.ef) + ", " +
+                    std::to_string(params.iterations) + " iterations";
+            break;
+        case GraphBuilder::DiskANN:
+#ifdef FASTGANN_DISKANN
+            build_diskann(base, path, params, threads);
+            built = "DiskANN degree " + std::to_string(params.degree) + ", ef " + std::to_string(params.ef);
+            break;
+#else
+            throw std::runtime_error("fastGANN was compiled without DiskANN; see third_party/GRAPHS.md");
+#endif
+        case GraphBuilder::CAGRA:
+#ifdef FASTGANN_CAGRA
+            build_cagra(base, path, params, threads);
+            built = "CAGRA degree " + std::to_string(params.degree) + ", intermediate degree " +
+                    std::to_string(params.intermediate_degree);
+            break;
+#else
+            throw std::runtime_error("fastGANN was compiled without CAGRA; see third_party/GRAPHS.md");
+#endif
+        default: throw std::invalid_argument("Unknown graph builder");
     }
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    log_info("Graph: built SymphonyQG degree %d (ef %d, %d iterations, %zu threads) for %zu nodes of dim %zu in %.1f s\n",
-             params.degree, params.ef, params.iterations, threads, n, dim, seconds);
+    log_info("Graph: built %s (%d threads) for %zu nodes of dim %zu in %.1f s\n", built.c_str(), threads, n, base.dim(),
+             seconds);
+}
 
-    // [2] its neighbor lists in node id order
-    write_graph(path, static_cast<uint32_t>(n), static_cast<uint32_t>(params.degree),
-                [&](uint32_t u) { return graph.neighbors(static_cast<symqg::PID>(u)); });
+void convert_graph(const std::string& input, const std::string& path, GraphFormat format, int degree) {
+    if (degree != 0 && degree < 2) {
+        throw std::invalid_argument("Graph degree must be at least 2, or 0 for the input's, not " + std::to_string(degree));
+    }
+    // copy_row(u, out) writes node u's neighbors, at most `largest`, and returns their count; called in node order
+    const auto convert = [&](size_t nodes, size_t largest, auto copy_row) {
+        if (nodes == 0 || largest == 0) throw std::runtime_error("The graph has no edges: " + input);
+        const size_t width = degree != 0 ? static_cast<size_t>(degree) : largest;
+        if (largest > width || width < 2) {
+            const std::string takes = degree != 0 ? "the output takes " + std::to_string(degree) : "fastGANN takes at least 2";
+            throw std::invalid_argument("The graph has up to " + std::to_string(largest) + " neighbors per node; " + takes);
+        }
+        if (nodes > UINT32_MAX) throw std::invalid_argument("The graph file takes at most 2^32 - 1 nodes");
+        std::vector<uint32_t> row(width);
+        size_t edges = 0, padded = 0;
+        write_graph(path, static_cast<uint32_t>(nodes), static_cast<uint32_t>(width), [&](uint32_t u) {
+            const size_t count = copy_row(u, row.data());
+            std::fill(row.begin() + static_cast<ptrdiff_t>(count), row.end(), cache_rank::PAD);
+            edges += count;
+            padded += count < width;
+            return row.data();
+        });
+        log_info("Graph: converted %s: %zu nodes, %.1f neighbors per node on average, %zu nodes filled up to degree %zu\n",
+                 input.c_str(), nodes, static_cast<double>(edges) / static_cast<double>(nodes), padded, width);
+    };
+
+    if (format == GraphFormat::DiskANN) {
+        const DiskannGraph graph(input);
+        const uint32_t* next = graph.rows();
+        convert(graph.nodes(), graph.degree(), [&](uint32_t, uint32_t* out) {
+            const size_t count = *next;
+            std::copy_n(next + 1, count, out);
+            next += 1 + count;
+            return count;
+        });
+    } else if (format == GraphFormat::CAGRA) {
+        const CagraGraph graph(input);
+        convert(graph.nodes(), graph.degree(), [&](uint32_t u, uint32_t* out) { return graph.copy_row(u, out); });
+    } else {
+        throw std::invalid_argument("Unknown graph format");
+    }
 }
 
 }  // namespace fastgann

@@ -45,7 +45,7 @@ public:
     /**
      * @brief Load a codebook (from the codebook builder) and a plain fixed-degree graph; throws on any mismatch.
      *
-     * File formats: the codebook in files/codebook_file.hpp; the graph in files/graph_file.hpp, of degree 1 to 64.
+     * File formats: the codebook in files/codebook_file.hpp; the graph in files/graph_file.hpp.
      *
      * @tparam T raw-vector element, float or uint8_t
      * @param base n x dim raw vectors in the codebook's id order
@@ -75,7 +75,7 @@ private:
         : num_nodes_(n), dim_(dim), degree_(degree), entry_point_(UINT32_MAX), metric_(metric),
           byte_(std::is_same_v<T, uint8_t>) {
         static_assert(std::is_same_v<T, float> || std::is_same_v<T, uint8_t>, "Node rows hold float or uint8 vectors");
-        if (degree <= 0 || degree > 64) throw std::runtime_error("Node mode supports graph degrees 1..64");
+        if (degree <= 0) throw std::runtime_error("The graph degree must be positive, not " + std::to_string(degree));
 
         // [1] codebook header, rotation and centroid
         const std::string& node_path = codebook.path;

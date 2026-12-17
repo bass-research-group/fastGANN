@@ -22,6 +22,9 @@ static constexpr int PHASE1_THETA = 1;
 static constexpr int PHASE1_KEEP = 16;                  // neighbors per parent phase 1 initially keeps
 static constexpr int PHASE2_KEEP = 4;                   // neighbors per parent phase 2 keeps
 static constexpr int TOP1_WARMUP_STALL_ITERS = 4;
+static constexpr int SHORT_DEGREE_MAX = 64;             // longest neighbor list read in one round
+static constexpr int LONG_DEGREE = -1;                  // DEGREE of the kernels for longer lists, see expand_long.cuh
+static constexpr int LONG_SLOTS = BLOCK_WARPS * PHASE1_KEEP;  // candidates a longer list holds at once in phase 1
 
 /** @brief Fraction pruned to keep `keep` neighbors per parent, zero if the degree fits. */
 static __host__ __device__ inline float rho_for_keep(uint32_t degree, uint32_t keep) {
@@ -35,15 +38,23 @@ static __host__ __forceinline__ float compute_max_rho_bound(uint32_t degree) {
 
 /**
  * @brief Candidate buffer entries before rounding to a power of two: theta * PHASE2_KEEP, at least max_degree so one
- * parent's neighbors all fit. Shared by the kernel, its driver and calculate_shared_mem_size.
+ * parent's neighbors all fit, or LONG_SLOTS for a longer list, read in rounds. Shared by the kernel, its driver and
+ * calculate_shared_mem_size.
  */
 static __host__ __device__ inline uint32_t candidate_buffer_capacity(uint32_t max_degree, uint32_t theta) {
     const uint32_t max_capacity = theta * max_degree;
     uint32_t capacity = theta * static_cast<uint32_t>(PHASE2_KEEP);
-    if (capacity < max_degree) capacity = max_degree;
+    const uint32_t held = max_degree <= SHORT_DEGREE_MAX ? max_degree : static_cast<uint32_t>(LONG_SLOTS);
+    if (capacity < held) capacity = held;
     if (capacity > max_capacity) capacity = max_capacity;
     return capacity;
 }
+
+/**
+ * @brief Byte offset of the parents' lists of a LONG_DEGREE cached search, in dynamic shared memory after the parent
+ * distances, which end at `end`. The other cached kernels hold their lists in static shared memory (CachedShared).
+ */
+static __host__ __device__ inline uint32_t long_lists_offset(uint32_t end) { return (end + 15u) & ~15u; }
 
 /** @brief Runtime shared-memory byte offsets and sort bounds passed in kernel parameter memory. */
 struct ThetaData {
@@ -61,8 +72,11 @@ struct ThetaData {
     float rho0;     // initial phase-1 rho
 };
 
-/** @brief Compute the shared-memory layout on the host, keeping derived offsets out of thread-local spills. */
-static __host__ inline ThetaData theta_data(int beam, int degree, int bit_len, int theta) {
+/**
+ * @brief Compute the shared-memory layout on the host, keeping derived offsets out of thread-local spills.
+ * @param long_lists whether theta lists of `degree` ids follow the parent distances (long_lists_offset)
+ */
+static __host__ inline ThetaData theta_data(int beam, int degree, int bit_len, int theta, bool long_lists) {
     ThetaData data{};
     data.cand = round_up_power2_u32(candidate_buffer_capacity(degree, theta));
     data.beam = effective_sort_beam_size(beam);
@@ -72,6 +86,7 @@ static __host__ inline ThetaData theta_data(int beam, int degree, int bit_len, i
     data.node = data.hash + hashtable_get_size(bit_len) * static_cast<uint32_t>(sizeof(INDEX_T));
     data.pdst = data.node + theta * static_cast<uint32_t>(sizeof(INDEX_T));
     data.tail = data.pdst + theta * static_cast<uint32_t>(sizeof(DISTANCE_T));
+    if (long_lists) data.tail = long_lists_offset(data.tail) + theta * degree * static_cast<uint32_t>(sizeof(INDEX_T));
     data.keep = std::min(data.cand, theta * static_cast<uint32_t>(PHASE2_KEEP));
     data.head = std::min(data.cand, static_cast<uint32_t>(WARP_SIZE));
     data.rho0 = rho_for_keep(degree, PHASE1_KEEP);
@@ -85,7 +100,7 @@ static __host__ inline ThetaData theta_data(int beam, int degree, int bit_len, i
  * MSE-only TurboQuant keeps the int8 rotated query and 64 level bytes of node_mse_prepare.
  */
 static __host__ inline uint32_t calculate_shared_mem_size(int dim, int beam_sz, int max_deg, int bitlen,
-                                                          int bits, QuantType quant, int theta) {
+                                                          int bits, QuantType quant, int theta, bool long_lists) {
     size_t padded_dim = 1ULL << static_cast<size_t>(ceilf(log2f(dim)));
     const bool nodeint = quant == QUANT_RBQ;
     if (nodeint) padded_dim = static_cast<size_t>(node_paddim(dim, bits));
@@ -99,6 +114,9 @@ static __host__ inline uint32_t calculate_shared_mem_size(int dim, int beam_sz, 
     size += result_buffer_size * sizeof(DISTANCE_T);
     size += theta * sizeof(INDEX_T);
     size += theta * sizeof(DISTANCE_T);
+    if (long_lists) {
+        size = long_lists_offset(static_cast<uint32_t>(size)) + static_cast<size_t>(theta) * max_deg * sizeof(INDEX_T);
+    }
     size = static_cast<size_t>(align_up_uintptr(size, alignof(uint4)));
     size_t transient = 0;
     if (nodeint) {

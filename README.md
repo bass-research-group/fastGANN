@@ -11,14 +11,26 @@
 
 fastGANN is an ultra-fast approximate nearest neighbor search (ANNS) system on GPUs.
 
-## Why fastGANN?
+## ⚡ Why fastGANN?
 
 - **Ultra-fast search.** fastGANN is 6.5× faster than cuVS/CAGRA at 95% recall@100 across various million-scale datasets (SIFT, DEEP, GIST, etc.) on an L40S GPU.
-- **Billion-scale beyond GPU memory.** fastGANN supports out-of-core and multi-GPU search, and achieves >1M search throughput at 95% recall@100 for billion-scale SIFT1B and DEEP1B datasets using four H200 GPUs.
+- **Billion-scale beyond GPU memory.** fastGANN supports out-of-core and multi-GPU search, and achieves >1M QPS search throughput at 95% recall@100 for billion-scale SIFT1B and DEEP1B datasets using four H200 GPUs.
 - **No per-dataset tuning.** fastGANN adjusts its runtime parameters (pruning aggressiveness and speculation width) during each search, reaching near-static-optimal performance without manual tuning.
+- **Various graph and quantizer support.** – Build graphs with SymphonyQG, DiskANN, or CAGRA, or import existing graphs and pair them with RaBitQ or TurboQuant for GPU-accelerated search.
 - **The whole pipeline in one library.** Graph, codebook and cache-rank construction alongside search, with C++ and Python APIs.
 
-## Quick start
+## 🚧 Ongoing features
+
+These features are under development right now:
+
+- **Filtered search.** Search only the vectors whose attributes match a filter, including range-filtering and label-filtering search.
+- **Large K.** Return thousands of nearest neighbors per query instead of tens or hundreds, which needs a much wider beam and makes each search more costly.
+- **Out-of-distribution queries.** Search with queries from a different distribution than the indexed vectors, such as text queries over image embeddings.
+- **Fast indexing.** Build graphs faster than existing construction methods, so large datasets are ready to search sooner.
+- **Streaming updates.** Insert and delete vectors in an existing index while it serves queries, without rebuilding it from scratch.
+- **Heterogeneous hardware.** Fast search on CPUs as well as GPUs, so fastGANN runs on whatever hardware is available.
+
+## 🚀 Quick start
 
 The [SIFT1M walkthrough](examples/README.md) covers the C++ and Python examples from downloading the dataset to plotting recall against QPS.
 
@@ -70,30 +82,34 @@ Collect the QPS and plot them into the recall-QPS curve.
 python3 plot.py             # optional: the recall–QPS curve, sift/sift.png
 ```
 
-## The pipeline
+## 🧭 The pipeline
 
 | Stage | What it does | API | Output |
 |---|---|---|---|
-| Graph | Builds a fixed-degree graph for L2 search with SymphonyQG's builder on the CPU | `build_graph(vectors, path, params)` | `.graph` |
+| Graph | Builds a fixed-degree graph for L2 search with SymphonyQG's or DiskANN's builder on the CPU or cuVS's CAGRA on the GPU, or converts a DiskANN or CAGRA graph you already have ([guide](third_party/GRAPHS.md)) | `build_graph(vectors, path, builder, params)`, `convert_graph(input, path, format)` | `.graph` |
 | Codebook | Quantizes the base vectors into RaBitQ or TurboQuant codes | `build_codebook(vectors, path, params)` | `.codebook` |
 | Cache rank | Orders the nodes an out-of-core GPU cache holds first; out-of-core only | `build_cache_rank(vectors, graph, path, params)` | `.hubrank` |
 | Load | Places each shard on its GPU, in memory or out-of-core | `Index::load(shards, params)` | `Index` |
 | Search | Searches a batch of queries for the `k` nearest neighbors per query | `index.search(queries, nq, params, ids, dists)` | IDs and distances |
 | Evaluate | Reads the queries and ground truth, and computes Recall@k | `read_vectors`, `read_groundtruth`, `recall` | Recall@k in percent |
 
-Save the graph, codebook and cache rank for reuse. A fixed-degree graph file starts with a `uint32` node count and a `uint32` degree, followed by node count × degree `uint32` neighbor IDs. Keep the graph, base vectors and codebook in the same node order. A load without a saved codebook builds one using `LoadParams::codebook`. An out-of-core shard builds a cache rank using `LoadParams::cache.rank` when no saved rank is supplied.
+Save the graph, codebook and cache rank for reuse. A fixed-degree graph file starts with a `uint32` node count and a `uint32` degree, followed by node count × degree `uint32` neighbor IDs, with `0xFFFFFFFF` filling the rows of nodes with fewer neighbors. Keep the graph, base vectors and codebook in the same node order. A load without a saved codebook builds one using `LoadParams::codebook`. An out-of-core shard builds a cache rank using `LoadParams::cache.rank` when no saved rank is supplied.
 
-## Parameters
+## 🔧 Parameters
 
 The C++ and Python APIs use the same parameter defaults.
+
+`build_graph` takes the builder by name: `"symphonyqg"` (the default), `"diskann"` or `"cagra"` in Python, `GraphBuilder::SymphonyQG`, `DiskANN` or `CAGRA` in C++.
 
 `GraphParams` (`build_graph`)
 
 | Field | Default | Description |
 |---|---|---|
-| `degree` | 32 | out-degree of every node, a multiple of 32 |
-| `ef` | 400 | candidates kept per node while it searches for neighbors |
-| `iterations` | 3 | refinement passes over all nodes, at least 2 |
+| `degree` | 32 | neighbor IDs per node: a multiple of 32 for `SymphonyQG`, any number from 2 for the others |
+| `ef` | 400 | `SymphonyQG`, `DiskANN`: candidates kept per node while it searches for neighbors |
+| `iterations` | 3 | `SymphonyQG`: refinement passes over all nodes, at least 2 |
+| `alpha` | 1.2 | `DiskANN`: pruning slack, at least 1; a larger one keeps longer edges |
+| `intermediate_degree` | 128 | `CAGRA`: neighbors per node before pruning to `degree`; at least `degree` and below the number of vectors |
 | `threads` | 0 | CPU threads, 0 for all |
 
 `CodebookParams` (`build_codebook`, or a load without a saved codebook)
@@ -135,7 +151,7 @@ The C++ and Python APIs use the same parameter defaults.
 | `warmup` | 0 | timing only: untimed launches before the timed ones |
 | `repeat` | 1 | timing only: timed launches; the reported time is their median |
 
-## Use fastGANN in your own project
+## 📦 Use fastGANN in your own project
 
 With `fastGANN/` beside your project's `CMakeLists.txt`, include `<fastgann/fastgann.hpp>` in `main.cpp` and link `fastgann`:
 
@@ -147,7 +163,7 @@ add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE fastgann)
 ```
 
-## Citation
+## 📖 Citation
 
 If you use fastGANN in your research, please cite our papers:
 

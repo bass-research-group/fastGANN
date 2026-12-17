@@ -90,11 +90,12 @@ static __device__ __forceinline__ void delayed_write(uint64_t* heap, int count, 
  * parents read the cached list, or the host list of the uncached entry point. Every thread of the block calls it; it
  * contains no block barrier.
  * @tparam ELEMENT raw-vector element of the rows, float4-padded
+ * @tparam LONG whether cache.degree may exceed 2 * WARP_SIZE
  * @param rowdim scored dimension, a multiple of 4
  * @param pairs vector-and-list host reads, counted on lane 0 of the reading warp
  * @param host_lists list-only host reads, block total, added by lane 0 of each warp
  */
-template <typename ELEMENT>
+template <typename ELEMENT, bool LONG>
 static __device__ inline void delayed_parents(
     const CacheView& cache, const float* query, int rowdim, bool use_ip, INDEX_T* parents, DISTANCE_T* distances,
     uint32_t count, INDEX_T* lists, uint32_t& pairs, uint32_t* host_lists) {
@@ -113,6 +114,9 @@ static __device__ inline void delayed_parents(
             const DISTANCE_T exact = warp_distance(rowdim, query, reinterpret_cast<const ELEMENT*>(row), use_ip);
             if (lane < cache.degree) dst[lane] = id0;
             if (lane + WARP_SIZE < cache.degree) dst[lane + WARP_SIZE] = id1;
+            if constexpr (LONG) {
+                for (uint32_t j = lane + 2 * WARP_SIZE; j < cache.degree; j += WARP_SIZE) dst[j] = neighbors[j];
+            }
             if (lane == 0) {
                 parents[p] = node;
                 distances[p] = exact;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <type_traits>
+
 #include "search/search_steps.cuh"
 #include "out_of_core/cache.cuh"
 #include "out_of_core/delayed_fetch.cuh"
@@ -15,7 +17,7 @@
  * parents' distances are exact when picked; NODE_MASK clears the beam flags from an id. score's query is the raw
  * query zero-padded to rowdim, the raw dimension rounded up to 4.
  *
- * @tparam DEGREE graph degree fixed at compile time, or 0
+ * @tparam DEGREE graph degree fixed at compile time, 0 for a runtime one up to SHORT_DEGREE_MAX, or LONG_DEGREE
  */
 template <Fetch FETCH, typename ELEMENT, int DEGREE>
 struct FetchPolicy;
@@ -112,7 +114,9 @@ struct CachedShared {
     uint32_t list_hits;                     // parent lists found in the list buffer
     uint32_t list_buffer;                   // this block's list buffer, CACHE_NONE when the buffers are off
     uint32_t host_reads[BLOCK_WARPS];       // rows read from host memory, one count per warp
-    alignas(16) INDEX_T lists[THETA_MAX * (DEGREE > 0 ? DEGREE : 64)];  // one list per picked parent
+    // one list per picked parent: here, or for LONG_DEGREE a pointer to dynamic shared memory, set by the kernel
+    alignas(16) std::conditional_t<DEGREE == LONG_DEGREE, INDEX_T*,
+                                   INDEX_T[THETA_MAX * (DEGREE > 0 ? DEGREE : SHORT_DEGREE_MAX)]> lists;
 };
 
 /**
@@ -206,7 +210,7 @@ struct FetchPolicy<FETCH_DIRECT, ELEMENT, DEGREE> : CachedFetch<ELEMENT, CachedS
                                           const SearchBuffers& buf, SearchState& state, const float* query, int rowdim,
                                           size_t) {
         if (tidx() == 0) shared.looks += state.count;
-        const bool keeplists = shared.list_buffer != CACHE_NONE;
+        const bool keeplists = DEGREE != LONG_DEGREE && shared.list_buffer != CACHE_NONE;
         const DISTANCE_T beam_tail = buf.beamdist[args.beam - 1];
         for (int i = warp_idx(); i < static_cast<int>(state.count); i += block_warps()) {
             const INDEX_T node = buf.cand[i];
@@ -294,8 +298,8 @@ struct FetchPolicy<FETCH_DELAYED, ELEMENT, DEGREE> : CachedFetch<ELEMENT, Delaye
      */
     __device__ __forceinline__ void parents(const SearchArgs& args, const SearchBuffers& buf, SearchState& state,
                                             const float* query, int rowdim) {
-        delayed_parents<ELEMENT>(cache, query, rowdim, args.use_ip, buf.parents, buf.parentdist, state.parents,
-                                shared.lists, host_reads, &shared.list_reads);
+        delayed_parents<ELEMENT, DEGREE == LONG_DEGREE>(cache, query, rowdim, args.use_ip, buf.parents, buf.parentdist,
+                                                        state.parents, shared.lists, host_reads, &shared.list_reads);
         __syncthreads();
         if (warp_idx() == 0) {
             if (lane_idx() == 0) record_selected_expander_dist(state.parents, buf.parentdist, &state.policy);

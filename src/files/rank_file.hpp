@@ -10,12 +10,13 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "files/output_file.hpp"
 
 namespace cache_rank {
 
@@ -69,7 +70,7 @@ inline void validate(const Rank& rank) {
     }
 }
 
-/** @brief Validate and write a rank atomically (temp file, then rename); throws on a write error. */
+/** @brief Validate and write a rank; a failed write throws and leaves no partial file. */
 inline void write(const std::string& path, const Rank& rank) {
     validate(rank);
     std::string out;
@@ -82,10 +83,7 @@ inline void write(const std::string& path, const Rank& rank) {
     put(out, rank.entries.size(), 8);
     put(out, rank.source_bytes, 8);
     if (out.size() != HEADER_BYTES) throw std::logic_error("hubrank header size");
-    const std::string tmp = path + ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) throw std::runtime_error("cannot write " + tmp);
+    write_file(path, [&](std::ofstream& f) {
         f.write(out.data(), static_cast<std::streamsize>(out.size()));
         std::string body;
         body.reserve(1u << 20);
@@ -97,9 +95,7 @@ inline void write(const std::string& path, const Rank& rank) {
         put(body, rank.trailer.size(), 4);
         body += rank.trailer;
         f.write(body.data(), static_cast<std::streamsize>(body.size()));
-        if (!f.flush()) throw std::runtime_error("write failed: " + tmp);
-    }
-    if (std::rename(tmp.c_str(), path.c_str())) throw std::runtime_error("cannot rename " + tmp);
+    });
 }
 
 /**

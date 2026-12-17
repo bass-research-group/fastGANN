@@ -20,6 +20,19 @@ namespace fg = fastgann;
 
 namespace {
 
+fg::GraphBuilder graph_builder(const std::string& name) {
+    if (name == "symphonyqg") return fg::GraphBuilder::SymphonyQG;
+    if (name == "diskann") return fg::GraphBuilder::DiskANN;
+    if (name == "cagra") return fg::GraphBuilder::CAGRA;
+    throw std::invalid_argument("Graph builder must be 'symphonyqg', 'diskann' or 'cagra', not '" + name + "'");
+}
+
+fg::GraphFormat graph_format(const std::string& name) {
+    if (name == "diskann") return fg::GraphFormat::DiskANN;
+    if (name == "cagra") return fg::GraphFormat::CAGRA;
+    throw std::invalid_argument("Graph format must be 'diskann' or 'cagra', not '" + name + "'");
+}
+
 py::array matrix(py::handle input, const std::string& name) {
     if (!py::isinstance<py::array>(input)) {
         throw std::invalid_argument(name + " must be a NumPy array");
@@ -134,18 +147,23 @@ PYBIND11_MODULE(_fastgann, m) {
 
     const fg::GraphParams graph_defaults;
     py::class_<fg::GraphParams>(m, "GraphParams")
-        .def(py::init([](int degree, int ef, int iterations, int threads) {
-            return fg::GraphParams{degree, ef, iterations, threads};
+        .def(py::init([](int degree, int ef, int iterations, int threads, float alpha, int intermediate_degree) {
+            return fg::GraphParams{degree, ef, iterations, threads, alpha, intermediate_degree};
         }), py::arg("degree") = graph_defaults.degree, py::arg("ef") = graph_defaults.ef,
-            py::arg("iterations") = graph_defaults.iterations, py::arg("threads") = graph_defaults.threads)
+            py::arg("iterations") = graph_defaults.iterations, py::arg("threads") = graph_defaults.threads,
+            py::arg("alpha") = graph_defaults.alpha, py::arg("intermediate_degree") = graph_defaults.intermediate_degree)
         .def("__repr__", [](const fg::GraphParams& params) {
-            return py::str("GraphParams(degree={}, ef={}, iterations={}, threads={})")
-                .format(params.degree, params.ef, params.iterations, params.threads);
+            return py::str("GraphParams(degree={}, ef={}, iterations={}, threads={}, alpha={:.6g}, "
+                           "intermediate_degree={})")
+                .format(params.degree, params.ef, params.iterations, params.threads, params.alpha,
+                        params.intermediate_degree);
         })
         .def_readwrite("degree", &fg::GraphParams::degree)
         .def_readwrite("ef", &fg::GraphParams::ef)
         .def_readwrite("iterations", &fg::GraphParams::iterations)
-        .def_readwrite("threads", &fg::GraphParams::threads);
+        .def_readwrite("threads", &fg::GraphParams::threads)
+        .def_readwrite("alpha", &fg::GraphParams::alpha)
+        .def_readwrite("intermediate_degree", &fg::GraphParams::intermediate_degree);
 
     const fg::CodebookParams codebook_defaults;
     py::class_<fg::CodebookParams>(m, "CodebookParams")
@@ -250,10 +268,21 @@ PYBIND11_MODULE(_fastgann, m) {
         .def_readwrite("codebook", &PythonShard::codebook)
         .def_readwrite("cache_rank", &PythonShard::cache_rank);
 
+    m.def("build_graph",
+          [](const PythonVectors vectors, const std::string& path, const std::string& builder, fg::GraphParams params) {
+        const fg::GraphBuilder native = graph_builder(builder);
+        py::gil_scoped_release release;
+        fg::build_graph(vectors.value, path, native, params);
+    }, py::arg("vectors"), py::arg("path"), py::arg("builder"), py::arg("params") = fg::GraphParams{});
     m.def("build_graph", [](const PythonVectors vectors, const std::string& path, fg::GraphParams params) {
         py::gil_scoped_release release;
         fg::build_graph(vectors.value, path, params);
     }, py::arg("vectors"), py::arg("path"), py::arg("params") = fg::GraphParams{});
+    m.def("convert_graph", [](const std::string& input, const std::string& path, const std::string& format, int degree) {
+        const fg::GraphFormat native = graph_format(format);
+        py::gil_scoped_release release;
+        fg::convert_graph(input, path, native, degree);
+    }, py::arg("input"), py::arg("path"), py::arg("format"), py::arg("degree") = 0);
     m.def("build_codebook", [](const PythonVectors vectors, const std::string& path, fg::CodebookParams params) {
         py::gil_scoped_release release;
         fg::build_codebook(vectors.value, path, params);
