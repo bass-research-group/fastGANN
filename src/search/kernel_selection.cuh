@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 
@@ -19,7 +21,7 @@ struct KernelKey {
     QuantType quant;
     int qbits;         // code bits per dimension
     int code_dims;     // compile-time code dimension from SEARCH_SHAPES, or 0 for runtime
-    int degree;        // compile-time degree 32, or 0 for runtime
+    int degree;        // graph degree; degree 32, short and long lists have kernels of their own
     bool uint8_rows;   // rows store the raw vector as uint8
 };
 
@@ -52,13 +54,13 @@ static SearchKernel pick_shape(int code_dims, NEXT next) {
 /**
  * @brief Whether a combination is compiled.
  *
- * Every width of both quantizers (node_valid) at degree 32 or runtime, float or uint8 rows; SEARCH_SHAPES for RaBitQ
- * float rows. Every instance serves split slots and packed records (node_load).
+ * Every width of both quantizers (node_valid) at degree 32, runtime or LONG_DEGREE, float or uint8 rows; SEARCH_SHAPES
+ * for RaBitQ float rows. Every instance serves split slots and packed records (node_load).
  * CODEDIM and DEGREE are 0 for runtime; byte means the rows store the raw vector as uint8.
  */
 template <QuantType QUANT, int BITS, int CODEDIM, int DEGREE, bool byte>
 static constexpr bool compiled() {
-    if (DEGREE != 0 && DEGREE != 32) return false;
+    if (DEGREE != 0 && DEGREE != 32 && DEGREE != LONG_DEGREE) return false;
     if constexpr (CODEDIM != 0) {
         if (QUANT != QUANT_RBQ || byte) return false;
         bool shaped = false;
@@ -70,11 +72,11 @@ static constexpr bool compiled() {
 
 /**
  * @brief The QuantizedPrunedBeamSearch instance of a combination, or nullptr when compiled() refuses it; every FETCH
- * serves every compiled combination.
+ * serves every compiled combination, except LONG_DEGREE, which only FETCH_RESIDENT serves.
  */
 template <QuantType QUANT, int BITS, int CODEDIM, int DEGREE, bool byte, Fetch FETCH = FETCH_RESIDENT>
 static SearchKernel instance() {
-    if constexpr (compiled<QUANT, BITS, CODEDIM, DEGREE, byte>()) {
+    if constexpr (compiled<QUANT, BITS, CODEDIM, DEGREE, byte>() && (DEGREE != LONG_DEGREE || FETCH == FETCH_RESIDENT)) {
         return QuantizedPrunedBeamSearch<QUANT, BITS, CODEDIM, DEGREE, std::conditional_t<byte, uint8_t, float>, FETCH>;
     } else {
         return nullptr;
@@ -83,27 +85,36 @@ static SearchKernel instance() {
 
 /**
  * @brief Select the kernel of a key: exact, then with a runtime code dimension, then with a runtime degree as well;
- * nullptr when no compiled combination fits. Degrees other than 32 always map to the runtime-degree kernel.
+ * nullptr when no compiled combination fits. Degrees above SHORT_DEGREE_MAX map to the LONG_DEGREE kernel, the others
+ * except 32 to the runtime-degree one.
  */
 template <Fetch FETCH = FETCH_RESIDENT>
 static SearchKernel select_kernel(KernelKey key) {
+    if (key.degree > SHORT_DEGREE_MAX) {
+        if (FETCH != FETCH_RESIDENT) {
+            throw std::runtime_error("Out-of-core search supports graph degrees up to " + std::to_string(SHORT_DEGREE_MAX) +
+                                     ", not " + std::to_string(key.degree) + "; search in memory");
+        }
+        key.degree = LONG_DEGREE;
+    } else if (key.degree != 32) {
+        key.degree = 0;
+    }
     auto find = [](const KernelKey& k) {
         return pick<QUANT_RBQ, QUANT_TBM>(k.quant, [&](auto q) {
         return pick<1, 2, 4, 6, 8>(k.qbits, [&](auto b) {
         return pick_shape<decltype(b)::value>(k.code_dims, [&](auto c) {
-        return pick<0, 32>(k.degree, [&](auto d) {
+        return pick<0, 32, LONG_DEGREE>(k.degree, [&](auto d) {
         return pick<false, true>(k.uint8_rows, [&](auto u) {
             return instance<decltype(q)::value, decltype(b)::value, decltype(c)::value, decltype(d)::value,
                             decltype(u)::value, FETCH>();
         }); }); }); }); });
     };
-    if (key.degree != 32) key.degree = 0;
     SearchKernel kernel = find(key);
     if (kernel == nullptr && key.code_dims != 0) {
         key.code_dims = 0;
         kernel = find(key);
     }
-    if (kernel == nullptr && key.degree != 0) {
+    if (kernel == nullptr && key.degree == 32) {
         key.degree = 0;
         kernel = find(key);
     }

@@ -15,7 +15,7 @@
  * parents' distances are exact when picked; NODE_MASK clears the beam flags from an id. score's query is the raw
  * query zero-padded to rowdim, the raw dimension rounded up to 4.
  *
- * @tparam DEGREE graph degree fixed at compile time, or 0
+ * @tparam DEGREE graph degree fixed at compile time, 0 for a runtime one up to SHORT_DEGREE_MAX, or LONG_DEGREE
  */
 template <Fetch FETCH, typename ELEMENT, int DEGREE>
 struct FetchPolicy;

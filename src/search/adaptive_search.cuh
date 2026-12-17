@@ -10,7 +10,7 @@
  * distances read float4 rows covering the dimension rounded up to 4, zero-padded in rows and query. The loop ends
  * when no parent is left or after args.max_iter iterations; the iteration count goes to args.iters.
  * @tparam CODEDIM RaBitQ code dimension fixed at compile time, or 0 for runtime padding
- * @tparam DEGREE graph degree fixed at compile time, or 0 to take graph.degree
+ * @tparam DEGREE graph degree fixed at compile time, or graph.degree: 0 for up to SHORT_DEGREE_MAX, LONG_DEGREE above
  * @tparam ELEMENT raw-vector element stored at the start of each row: float, or uint8_t (padded to 16 bytes)
  * @tparam FETCH where vectors and lists come from (see Fetch and FetchPolicy): GPU memory, the static cache with direct
  * reads of the missed host rows, or the same with a missed vector deferred until expansion
@@ -22,22 +22,23 @@ static __global__ __launch_bounds__(BLOCK_WIDTH, MIN_BLOCKS_PER_SM)
 void QuantizedPrunedBeamSearch(const SearchArgs args, const GraphView graph, const CodeView code, CacheView cache = {})
 {
     using Policy = FetchPolicy<FETCH, ELEMENT, DEGREE>;
-    // The loader in qg.hpp accepts degrees 1 through 64.
+    // candidate_buffer_capacity stays within 128 slots at every degree
     constexpr bool SMALL_SORT = (DEGREE == 0 || DEGREE <= 128) && THETA_MAX * PHASE2_KEEP <= 128;
-    constexpr uint32_t MIN_SORT_WIDTH = SMALL_SORT ? (DEGREE >= WARP_SIZE ? WARP_SIZE : 1) : 0;
+    constexpr uint32_t MIN_SORT_WIDTH = SMALL_SORT ? (DEGREE >= WARP_SIZE || DEGREE == LONG_DEGREE ? WARP_SIZE : 1) : 0;
     static_assert(CODEDIM == 0 || QUANT == QUANT_RBQ);
     const ThetaData layout = args.layout;
     const int query_id = blockIdx.x;
     if (query_id >= args.nq) return;
     const float* query = args.queries + query_id * pad4(args.dim);
-    const int max_degree = DEGREE != 0 ? DEGREE : graph.degree;
+    const int max_degree = DEGREE > 0 ? DEGREE : graph.degree;
     size_t padded_dim = CODEDIM;
     if constexpr (CODEDIM == 0) {
         if constexpr (QUANT == QUANT_RBQ) padded_dim = static_cast<size_t>(node_paddim(args.dim, CODEBITS));
         else padded_dim = 1ULL << static_cast<size_t>(ceilf(log2f(args.dim)));
     }
     const int rowdim = pad4(args.dim);
-    const uint32_t candidate_head = DEGREE >= WARP_SIZE ? static_cast<uint32_t>(WARP_SIZE) : layout.head;
+    const uint32_t candidate_head = DEGREE >= WARP_SIZE || DEGREE == LONG_DEGREE ? static_cast<uint32_t>(WARP_SIZE)
+                                                                                 : layout.head;
 
     // [1] lay out shared memory
     extern __shared__ __align__(16) char shared_memory[];

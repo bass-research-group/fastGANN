@@ -22,6 +22,9 @@ static constexpr int PHASE1_THETA = 1;
 static constexpr int PHASE1_KEEP = 16;                  // neighbors per parent phase 1 initially keeps
 static constexpr int PHASE2_KEEP = 4;                   // neighbors per parent phase 2 keeps
 static constexpr int TOP1_WARMUP_STALL_ITERS = 4;
+static constexpr int SHORT_DEGREE_MAX = 64;             // longest neighbor list read in one round
+static constexpr int LONG_DEGREE = -1;                  // DEGREE of the kernels for longer lists, see expand_long.cuh
+static constexpr int LONG_SLOTS = BLOCK_WARPS * PHASE1_KEEP;  // candidates a longer list holds at once in phase 1
 
 /** @brief Fraction pruned to keep `keep` neighbors per parent, zero if the degree fits. */
 static __host__ __device__ inline float rho_for_keep(uint32_t degree, uint32_t keep) {
@@ -35,12 +38,14 @@ static __host__ __forceinline__ float compute_max_rho_bound(uint32_t degree) {
 
 /**
  * @brief Candidate buffer entries before rounding to a power of two: theta * PHASE2_KEEP, at least max_degree so one
- * parent's neighbors all fit. Shared by the kernel, its driver and calculate_shared_mem_size.
+ * parent's neighbors all fit, or LONG_SLOTS for a longer list, read in rounds. Shared by the kernel, its driver and
+ * calculate_shared_mem_size.
  */
 static __host__ __device__ inline uint32_t candidate_buffer_capacity(uint32_t max_degree, uint32_t theta) {
     const uint32_t max_capacity = theta * max_degree;
     uint32_t capacity = theta * static_cast<uint32_t>(PHASE2_KEEP);
-    if (capacity < max_degree) capacity = max_degree;
+    const uint32_t held = max_degree <= SHORT_DEGREE_MAX ? max_degree : static_cast<uint32_t>(LONG_SLOTS);
+    if (capacity < held) capacity = held;
     if (capacity > max_capacity) capacity = max_capacity;
     return capacity;
 }
