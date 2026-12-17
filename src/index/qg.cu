@@ -216,6 +216,7 @@ void QuantizationGraph::gpu_search(
     search.row_bytes = static_cast<double>(row_bytes);
     search.beam_size = beam_sz;
     search.degree = degree_;
+    search.long_lists = cached && degree_ > SHORT_DEGREE_MAX;
     search.code_bits = get_bits();
     search.family = get_quant();
     search.num_queries = nq;
@@ -232,7 +233,7 @@ void QuantizationGraph::gpu_search(
     log_debug("Hash table: bitlen=%u, size=%u\n", static_cast<unsigned>(bitlen), hashtable_get_size(bitlen));
     log_debug("Runtime allocation: theta=%d width=%d blocks/SM=%d shared=%u candidate_buffer=%u\n", phase2_theta, width,
             blocks_per_sm, shm_size, buffer);
-    const ThetaData layout = theta_data(beam_sz, degree_, bitlen, phase2_theta);
+    const ThetaData layout = theta_data(beam_sz, degree_, bitlen, phase2_theta, search.long_lists);
     // one list buffer per resident block; the delayed fetch reads a missed list with its vector on expansion instead
     const size_t list_buffers = static_cast<size_t>(prop.multiProcessorCount) * plan.ctas_per_sm;
     const uint32_t list_slots = cache_list_slots(static_cast<uint32_t>(beam_sz), layout.cand);

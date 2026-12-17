@@ -4,8 +4,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
-#include <stdexcept>
-#include <string>
 #include <type_traits>
 #include <utility>
 
@@ -72,11 +70,11 @@ static constexpr bool compiled() {
 
 /**
  * @brief The QuantizedPrunedBeamSearch instance of a combination, or nullptr when compiled() refuses it; every FETCH
- * serves every compiled combination, except LONG_DEGREE, which only FETCH_RESIDENT serves.
+ * serves every compiled combination.
  */
 template <QuantType QUANT, int BITS, int CODEDIM, int DEGREE, bool byte, Fetch FETCH = FETCH_RESIDENT>
 static SearchKernel instance() {
-    if constexpr (compiled<QUANT, BITS, CODEDIM, DEGREE, byte>() && (DEGREE != LONG_DEGREE || FETCH == FETCH_RESIDENT)) {
+    if constexpr (compiled<QUANT, BITS, CODEDIM, DEGREE, byte>()) {
         return QuantizedPrunedBeamSearch<QUANT, BITS, CODEDIM, DEGREE, std::conditional_t<byte, uint8_t, float>, FETCH>;
     } else {
         return nullptr;
@@ -91,10 +89,6 @@ static SearchKernel instance() {
 template <Fetch FETCH = FETCH_RESIDENT>
 static SearchKernel select_kernel(KernelKey key) {
     if (key.degree > SHORT_DEGREE_MAX) {
-        if (FETCH != FETCH_RESIDENT) {
-            throw std::runtime_error("Out-of-core search supports graph degrees up to " + std::to_string(SHORT_DEGREE_MAX) +
-                                     ", not " + std::to_string(key.degree) + "; search in memory");
-        }
         key.degree = LONG_DEGREE;
     } else if (key.degree != 32) {
         key.degree = 0;

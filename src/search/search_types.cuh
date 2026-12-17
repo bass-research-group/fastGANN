@@ -131,6 +131,13 @@ static __device__ __forceinline__ SearchBuffers init_shared_memory(char* shared_
     return buf;
 }
 
+/** @brief The parents' lists of a LONG_DEGREE cached search, theta * degree ids (long_lists_offset). */
+static __device__ __forceinline__ INDEX_T* long_lists(const SearchBuffers& buf, int theta) {
+    char* const base = reinterpret_cast<char*>(buf.beam);
+    return reinterpret_cast<INDEX_T*>(base + long_lists_offset(
+        static_cast<uint32_t>(reinterpret_cast<char*>(buf.parentdist + theta) - base)));
+}
+
 /** @brief Mark slots [begin, end) empty (MAX_INDEX, FLT_MAX), block-strided; every thread calls it, no barrier. */
 static __device__ __forceinline__ void fill_empty(INDEX_T* ids, DISTANCE_T* dists, uint32_t begin, uint32_t end) {
     for (uint32_t i = begin + tidx(); i < end; i += blockDim.x) {

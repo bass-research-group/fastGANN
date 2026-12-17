@@ -55,6 +55,7 @@ void QuantizedPrunedBeamSearch(const SearchArgs args, const GraphView graph, con
         state.count = 0;
         state.iter = 0;
         fetch.start();
+        if constexpr (DEGREE == LONG_DEGREE && FETCH != FETCH_RESIDENT) fetchshared.lists = long_lists(buf, args.theta);
     }
 
     // [3] pack the RaBitQ query before initializing the search buffers that held the rotation

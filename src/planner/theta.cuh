@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
+#include <string>
 
 #include "common/cuda_check.hpp"
 #include "common/log.hpp"
@@ -41,6 +42,7 @@ struct ThetaSearch {
     int code_bits;     // per dimension
     QuantType family;
     int num_queries;
+    bool long_lists;   // whether the parents' lists take dynamic shared memory (long_lists_offset)
     bool trace = false;  // LoadParams::theta_trace: print the width choice, every candidate and the prediction
 };
 
@@ -81,7 +83,7 @@ static uint32_t open_dynamic_shared(const void* kernel, const cudaDeviceProp& pr
  * kernel's limit from open_dynamic_shared.
  */
 static ThetaPlan theta_plan(const void* kernel, uint32_t max_dynamic, int threads, int dim, int beam, int degree,
-                           int bits, QuantType quant, int theta) {
+                           int bits, QuantType quant, int theta, bool long_lists) {
     ThetaPlan plan{theta, 0, 0, 0};
     plan.width = threads;
     if (theta < PHASE1_THETA || theta > THETA_MAX) return plan;
@@ -91,7 +93,7 @@ static ThetaPlan theta_plan(const void* kernel, uint32_t max_dynamic, int thread
     // visited hash: twice the padded beam rounded up to a power of two, at least 2^10 slots, 2^11 above 32 keys
     const int floor_bitln = keys <= 32 ? 10 : 11;
     plan.bit_len = std::max(floor_bitln, __builtin_ctz(round_up_power2_u32(2 * padded_beam)));
-    plan.bytes = calculate_shared_mem_size(dim, beam, degree, plan.bit_len, bits, quant, theta);
+    plan.bytes = calculate_shared_mem_size(dim, beam, degree, plan.bit_len, bits, quant, theta, long_lists);
     if (plan.bytes > max_dynamic) return plan;
     CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&plan.ctas_per_sm, kernel, threads, plan.bytes));
     return plan;
@@ -127,7 +129,7 @@ static ThetaPlan plan_launch(const ThetaSearch& search, int device, const cudaDe
     const uint32_t max_dynamic = open_dynamic_shared(search.kernel, prop);
     auto sized = [&](int theta, int width) {
         return theta_plan(search.kernel, max_dynamic, width, search.raw_dim, search.beam_size, search.degree,
-                          search.code_bits, search.family, theta);
+                          search.code_bits, search.family, theta, search.long_lists);
     };
     constexpr bool has_narrow_width = NARROW_WIDTH < BLOCK_WIDTH;
     auto fits_narrow = [&](int theta) {
@@ -179,6 +181,10 @@ static ThetaPlan plan_launch(const ThetaSearch& search, int device, const cudaDe
         log_trace("Theta trace: predicted theta=%d width=%d (bandwidth=%.0f GB/s, resident=%d, expander bytes=%.0f, "
                  "code_dim=%d)\n", plan.theta, plan.width, bandwidth, std::min(sms * plan.ctas_per_sm, search.num_queries), bytes,
                  search.code_dim);
+    }
+    if (search.long_lists && plan.ctas_per_sm == 0) {
+        throw std::runtime_error("The neighbor lists of degree " + std::to_string(search.degree) + " do not fit the GPU's shared "
+                                 "memory out-of-core; search in memory or use a graph of a smaller degree");
     }
     if (narrow && plan.ctas_per_sm == 0)
         throw std::runtime_error("Four-warp launch exceeds the beam, candidate, or query packing capacity");
