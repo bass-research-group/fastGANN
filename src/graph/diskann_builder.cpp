@@ -51,8 +51,8 @@ struct DiskannLog {
 }  // namespace
 
 void build_diskann(const BaseRows& base, const std::string& path, const fastgann::GraphParams& params, int threads) {
-    if (params.degree < 2 || params.degree > MAX_GRAPH_DEGREE) {
-        throw std::invalid_argument("DiskANN's graph degree must be 2 to 64, not " + std::to_string(params.degree));
+    if (params.degree < 2) {
+        throw std::invalid_argument("DiskANN's graph degree must be at least 2, not " + std::to_string(params.degree));
     }
     const TemporaryFile native(path + ".diskann");
     {

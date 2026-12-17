@@ -94,7 +94,7 @@ The C++ and Python APIs use the same parameter defaults.
 
 | Field | Default | Description |
 |---|---|---|
-| `degree` | 32 | neighbor IDs per node: 32 or 64 for `SymphonyQG`, 2 to 64 for the others |
+| `degree` | 32 | neighbor IDs per node: a multiple of 32 for `SymphonyQG`, any number from 2 for the others |
 | `ef` | 400 | `SymphonyQG`, `DiskANN`: candidates kept per node while it searches for neighbors |
 | `iterations` | 3 | `SymphonyQG`: refinement passes over all nodes, at least 2 |
 | `alpha` | 1.2 | `DiskANN`: pruning slack, at least 1; a larger one keeps longer edges |

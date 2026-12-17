@@ -11,9 +11,6 @@
 #include "files/mapped_file.hpp"
 #include "files/output_file.hpp"
 
-/** @brief The largest graph degree a search takes. */
-constexpr int MAX_GRAPH_DEGREE = 64;
-
 /** @brief Read the degree from a graph file header (uint32 n, degree); throws when unreadable or zero. */
 inline int graph_degree(const std::string& path) {
     std::ifstream f(path, std::ios::binary);

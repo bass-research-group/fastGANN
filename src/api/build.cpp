@@ -116,16 +116,16 @@ void build_graph(const Vectors& vectors, const std::string& path, GraphBuilder b
 }
 
 void convert_graph(const std::string& input, const std::string& path, GraphFormat format, int degree) {
-    if (degree != 0 && (degree < 2 || degree > MAX_GRAPH_DEGREE)) {
-        throw std::invalid_argument("Graph degree must be 2 to 64, or 0 for the input's, not " + std::to_string(degree));
+    if (degree != 0 && degree < 2) {
+        throw std::invalid_argument("Graph degree must be at least 2, or 0 for the input's, not " + std::to_string(degree));
     }
     // copy_row(u, out) writes node u's neighbors, at most `largest`, and returns their count; called in node order
     const auto convert = [&](size_t nodes, size_t largest, auto copy_row) {
         if (nodes == 0 || largest == 0) throw std::runtime_error("The graph has no edges: " + input);
         const size_t width = degree != 0 ? static_cast<size_t>(degree) : largest;
-        if (largest > width || width < 2 || width > MAX_GRAPH_DEGREE) {
-            throw std::invalid_argument("The graph has up to " + std::to_string(largest) + " neighbors per node; " +
-                                        (degree != 0 ? "the output takes " + std::to_string(degree) : "fastGANN takes 2 to 64"));
+        if (largest > width || width < 2) {
+            const std::string takes = degree != 0 ? "the output takes " + std::to_string(degree) : "fastGANN takes at least 2";
+            throw std::invalid_argument("The graph has up to " + std::to_string(largest) + " neighbors per node; " + takes);
         }
         if (nodes > UINT32_MAX) throw std::invalid_argument("The graph file takes at most 2^32 - 1 nodes");
         std::vector<uint32_t> row(width);

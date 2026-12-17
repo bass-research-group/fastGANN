@@ -66,7 +66,7 @@ The names are `"symphonyqg"`, `"diskann"` and `"cagra"`.
 
 | Field | Default | SymphonyQG | DiskANN | CAGRA |
 |---|---|---|---|---|
-| `degree` | 32 | 32 or 64 | 2 to 64; DiskANN's `R` | 2 to 64; cuVS's `graph_degree` |
+| `degree` | 32 | a multiple of 32 | 2 or more; DiskANN's `R` | 2 or more; cuVS's `graph_degree` |
 | `ef` | 400 | candidates kept per node | the same; DiskANN's `L` | not used |
 | `iterations` | 3 | refinement passes, at least 2 | not used | not used |
 | `alpha` | 1.2 | not used | pruning slack, at least 1; a larger one keeps longer edges | not used |
@@ -86,7 +86,7 @@ DiskANN's `build_memory_index`, from its C++ branch [`cpp_main`](https://github.
 ./apps/build_memory_index --data_type float --dist_fn l2 --data_path sift_base.fbin --index_path_prefix my_index -R 32 -L 200 --alpha 1.2
 ```
 
-It writes the graph to `my_index`, the file to convert, and the vectors to `my_index.data`, which fastGANN does not need. Keep `-R` at 64 or less.
+It writes the graph to `my_index`, the file to convert, and the vectors to `my_index.data`, which fastGANN does not need.
 
 cuVS's Vamana writes the same format: convert the file `vamana.save("my_index", index)` writes.
 
@@ -135,7 +135,7 @@ cagra.save("my_index.cagra", index, include_dataset=False)     # [1] a saved ind
 np.save("my_graph.npy", index.graph.copy_to_host())            # [2] only its graph
 ```
 
-Set `graph_degree` to 64 or less; cuVS's default is 64. A saved index may include its vectors, which the converter skips. In C++, `cuvs::neighbors::cagra::serialize` writes the same file as `cagra.save`.
+A saved index may include its vectors, which the converter skips. In C++, `cuvs::neighbors::cagra::serialize` writes the same file as `cagra.save`.
 
 ### Convert it
 
@@ -164,7 +164,6 @@ The converter rejects an index with source IDs, because its rows are no longer i
 ## What both converters need
 
 - **The same row order.** Node `i` must be row `i` of the base vectors you load with.
-- **At most 64 neighbors per node.** The converter never drops edges. It reports a graph with more, which you then need to rebuild.
 - **Valid IDs.** Every neighbor ID must be below the node count.
 
 An optional last argument, `degree`, sets the neighbor IDs per node in the output. By default it is the largest neighbor count in the input. Pass 32 for a DiskANN graph built with `-R 32`, so the search always uses its faster degree-32 kernel. Nodes with fewer neighbors are filled up to the degree.

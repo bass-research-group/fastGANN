@@ -118,7 +118,7 @@ enum class GraphBuilder { SymphonyQG, DiskANN, CAGRA };
 
 /** @brief How build_graph builds a graph; a field that names builders applies to those only. */
 struct GraphParams {
-    int degree = 32;                      // neighbor ids per node: SymphonyQG 32 or 64, the others 2 to 64
+    int degree = 32;                      // neighbor ids per node: SymphonyQG a multiple of 32, the others 2 or more
     int ef = 400;                         // SymphonyQG, DiskANN: candidates kept per node while searching; DiskANN's L
     int iterations = 3;                   // SymphonyQG: refinement passes over all nodes, at least 2
     int threads = 0;                      // CPU threads, 0 for all
@@ -199,7 +199,7 @@ public:
     /**
      * @brief Load the shards, each on its GPU, deciding in-memory or out-of-core per shard.
      *
-     * Every shard needs the same data type, dimension, graph degree (at most 64) and metric, and all shards together
+     * Every shard needs the same data type, dimension, graph degree and metric, and all shards together
      * at most 2^32 - 1 nodes. A shard without a saved codebook gets one built under params.codebook, one shard at a
      * time, before the shards load in parallel; each one goes out-of-core when params.placement asks for it
      * or its raw vectors and codes exceed its GPU's free memory, and then reads its cache_rank or, without one, builds
@@ -312,7 +312,7 @@ void build_graph(const Vectors& vectors, const std::string& path, const GraphPar
  * @param input the other system's graph file
  * @param path output graph file
  * @param format the format of input
- * @param degree neighbor ids per node of the output, 2 to 64; 0 takes the largest degree in input
+ * @param degree neighbor ids per node of the output, at least 2; 0 takes the largest degree in input
  * @throws std::invalid_argument when a node has more than `degree` neighbors or degree is out of range,
  * std::runtime_error when input is not a graph of that format or on a file error
  */

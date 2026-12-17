@@ -42,8 +42,8 @@ std::vector<uint32_t> build(const BaseRows& base, const fastgann::GraphParams& p
 }  // namespace
 
 void build_cagra(const BaseRows& base, const std::string& path, const fastgann::GraphParams& params, int threads) {
-    if (params.degree < 2 || params.degree > MAX_GRAPH_DEGREE) {
-        throw std::invalid_argument("CAGRA's graph degree must be 2 to 64, not " + std::to_string(params.degree));
+    if (params.degree < 2) {
+        throw std::invalid_argument("CAGRA's graph degree must be at least 2, not " + std::to_string(params.degree));
     }
     if (params.intermediate_degree < params.degree || base.count() <= static_cast<size_t>(params.intermediate_degree)) {
         throw std::invalid_argument("CAGRA's intermediate degree must be at least the degree and below the node count, not " +
