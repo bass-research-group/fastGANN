@@ -23,8 +23,8 @@ enum class LogLevel : int { error = 0, warn = 1, info = 2, debug = 3 };
 enum class DataType { Float32, Uint8 };
 
 /**
- * @brief Quantizer of a codebook: RaBitQ, product quantization, or PQ after a learned rotation (OPQ), all L2 or inner
- * product, or MSE-only TurboQuant (L2). OPQ codebooks build only where the library found LAPACK.
+ * @brief Codebook quantizer for L2 or inner product: RaBitQ, MSE-only TurboQuant, PQ or OPQ (PQ after a learned
+ * rotation). Building OPQ requires LAPACK.
  */
 enum class Quantizer { RaBitQ, TurboQuant, PQ, OPQ };
 
@@ -94,7 +94,7 @@ struct CodebookParams {
     // 0: model_bits; else per dimension RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6; PQ and OPQ, required: 4 or 8
     // per subspace
     int bits = 0;
-    Metric metric = Metric::L2;           // TurboQuant: L2 only
+    Metric metric = Metric::L2;
     // PQ and OPQ only, required: a multiple of 32 (4 bits) or 16 (8 bits), at most the dimension
     int subspaces = 0;
 };
@@ -270,8 +270,8 @@ private:
  *
  * @param vectors the base vectors, in the id order of the graph they will load with
  * @param path output codebook file
- * @throws std::invalid_argument on bits or subspaces the quantizer does not take, TurboQuant with inner product, OPQ
- * in a build without LAPACK, or bad vectors, std::runtime_error on a file error
+ * @throws std::invalid_argument on unsupported bits or subspaces, OPQ without LAPACK, or invalid vectors,
+ * std::runtime_error on a file error
  */
 void build_codebook(const Vectors& vectors, const std::string& path, const CodebookParams& params = {});
 

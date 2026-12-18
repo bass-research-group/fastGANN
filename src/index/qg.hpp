@@ -118,8 +118,8 @@ private:
         opq_ = pq && extra[0] == NODE_ROT_OPQ;
         if (extra[0] != node_rotation(quant_type_, opq_))
             throw std::runtime_error("Unsupported node-codebook rotation (RaBitQ needs the FWHT): " + node_path);
-        if (!node_valid(quant_type_, code_bits_) || (turbo && head[4] != 0))
-            throw std::runtime_error("Unsupported node-codebook bits or metric: " + node_path);
+        if (!node_valid(quant_type_, code_bits_))
+            throw std::runtime_error("Unsupported node-codebook bits: " + node_path);
         if (pq && (extra[1] > dim || !pq_shape_valid(static_cast<int>(dim), static_cast<int>(extra[1]), code_bits_)))
             throw std::runtime_error("Unsupported node-codebook subspaces: " + node_path);
         padded_dim_ = turbo ? size_t(1) << static_cast<size_t>(std::ceil(std::log2(dim)))

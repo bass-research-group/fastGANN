@@ -86,7 +86,7 @@ void QuantizedPrunedBeamSearch(const SearchArgs args, const GraphView graph, con
     // [5] prepare the MSE-only TurboQuant or PQ query
     if constexpr (QUANT == QUANT_TBM) {
         prepare_query_tbm<CODEBITS>(query, state.qf, code.signs, code.levels, code.center, args.dim,
-                                    static_cast<int>(padded_dim));
+                                    static_cast<int>(padded_dim), args.use_ip);
     } else if constexpr (QUANT == QUANT_PQ) {
         const float* pq_query = args.opq_queries != nullptr ? args.opq_queries + query_id * pad4(args.dim) : query;
         prepare_query_pq<CODEBITS>(pq_query, state.qf, code.signs, code.levels, code.center, args.dim,

@@ -124,7 +124,7 @@ The C++ and Python APIs use the same parameter defaults.
 | `quantizer` | `RaBitQ` | `RaBitQ`, `TurboQuant`, `PQ` or `OPQ` (PQ after a learned rotation). Building `OPQ` needs LAPACK. |
 | `bits` | 0 | 0 for auto; else RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6. `PQ` and `OPQ` need 4 or 8. |
 | `subspaces` | 0 | `PQ` and `OPQ` need it: a multiple of 32 for 4 bits or 16 for 8 bits, at most the dimension. The search keeps a table of about 2<sup>bits</sup> × `subspaces` bytes in GPU shared memory; a table too large for the GPU fails with a message to use fewer subspaces. |
-| `metric` | `L2` | `L2` or `InnerProduct` (all but `TurboQuant`) |
+| `metric` | `L2` | `L2` or `InnerProduct` |
 
 `CacheRankParams` (`build_cache_rank`, and `LoadParams::cache.rank`)
 

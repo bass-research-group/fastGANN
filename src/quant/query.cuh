@@ -8,7 +8,7 @@
 struct QueryFactors {
     float *rotated_query;            // padded_dim-float rotation in preparation, then the int8 query
     uint8_t *lut;                    // MSE-only TurboQuant: the packed int8 query area in shared memory; PQ: the table
-    float node_add;                  // query additive term, ||q_r - c_r||^2 or -<q_r, c_r> - 1
+    float node_add;                  // query additive term for the selected metric and quantizer
     float node_sum;                  // centered-code offset, -(2^bits - 1) / 2 * sum(q_r); PQ: sum of the rows' minima
     float node_scale;                // step of the int8 query, max |q_r| / 127, times its dot's weight; PQ: table step
     uint32_t levels[4];              // MSE-only TurboQuant: levels of level_dot, 255 * normalized level
@@ -273,7 +273,7 @@ static __host__ __device__ constexpr int node_mse_words(int padded_dim) {
 }
 
 /**
- * @brief Prepare a query for MSE-only TurboQuant codes (CODEBITS 2, 4 or 6): Haar-rotate it, take ||q - c||^2, and
+ * @brief Prepare a query for MSE-only TurboQuant codes (CODEBITS 2, 4 or 6): Haar-rotate it and
  * pack the rotated query as int8 words in the order the codes' pack_codes layout meets them.
  *
  * On entry qf.rotated_query holds a padded_dim-float transient and qf.lut the int8 area: node_mse_words<CODEBITS>
@@ -288,7 +288,8 @@ static __host__ __device__ constexpr int node_mse_words(int padded_dim) {
  */
 template <int CODEBITS>
 static __device__ inline void prepare_query_tbm(const float *query_raw, QueryFactors &qf, const float *rotation,
-                                                const float *levels, const float *center, int dim, int padded_dim) {
+                                                const float *levels, const float *center, int dim, int padded_dim,
+                                                bool use_ip) {
     constexpr int PL = CODEBITS == 6 ? 1 : 8 / CODEBITS;
     constexpr int GROUP = CODEBITS == 6 ? 1 : 4 / CODEBITS;
     constexpr int SLOTS = CODEBITS == 6 ? 16 : 32 / CODEBITS;
@@ -306,7 +307,7 @@ static __device__ inline void prepare_query_tbm(const float *query_raw, QueryFac
     }
     __syncthreads();
 
-    // [2] reduce max |y| and ||q - c||^2 across the block
+    // [2] reduce max |y| and the query term (||q - c||^2 or -<q, c>) across the block
     __shared__ float warp_a[BLOCK_WARPS];
     __shared__ float warp_d[BLOCK_WARPS];
     __shared__ float step;
@@ -314,8 +315,9 @@ static __device__ inline void prepare_query_tbm(const float *query_raw, QueryFac
     float dist = 0.0f;
     for (int i = tid; i < padded_dim; i += blockDim.x) amax = fmaxf(amax, fabsf(y[i]));
     for (int i = tid; i < dim; i += blockDim.x) {
-        const float d = query_raw[i] - __ldg(center + i);
-        dist += d * d;
+        const float q = query_raw[i];
+        const float c = __ldg(center + i);
+        dist += use_ip ? -q * c : (q - c) * (q - c);
     }
     amax = warp_reduce_max(amax);
     dist = warp_reduce_sum(dist);
@@ -325,7 +327,7 @@ static __device__ inline void prepare_query_tbm(const float *query_raw, QueryFac
     }
     __syncthreads();
 
-    // [3] the int8 step, ||q - c||^2 and the level table: 255 * level, packed bytes for 4 bits, the weights of the code
+    // [3] the int8 step, query term and level table: 255 * level, packed bytes for 4 bits, the weights of the code
     // and its high bit for 2 bits, the level bytes' address for 6 bits
     if (warp_id == 0) {
         amax = (lane_id < block_warps()) ? warp_a[lane_id] : 0.0f;

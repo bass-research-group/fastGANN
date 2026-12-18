@@ -82,7 +82,7 @@ std::vector<char> rbq_image(const BaseRows& base, int bits, bool ip) {
  * @brief An MSE-only TurboQuant codebook image: every node encoded once against the global centroid
  * (encode_node_tbm) after a Haar rotation from seed 1, with the Lloyd-Max levels of the padded dimension.
  */
-std::vector<char> tbm_image(const BaseRows& base, int bits) {
+std::vector<char> tbm_image(const BaseRows& base, int bits, bool ip) {
     constexpr uint32_t seed = 1;
     BuildSpec spec;
     spec.num_nodes = base.count();
@@ -104,8 +104,8 @@ std::vector<char> tbm_image(const BaseRows& base, int bits) {
     haar.store(rotation.data());
     size_t at = 0;
     std::vector<char> image = node_image(
-        static_cast<uint32_t>(spec.num_nodes), static_cast<uint32_t>(spec.raw_dim), static_cast<uint32_t>(bits), 0,
-        seed, rotation, centroid, at, QUANT_TBM, lut_levels);
+        static_cast<uint32_t>(spec.num_nodes), static_cast<uint32_t>(spec.raw_dim), static_cast<uint32_t>(bits),
+        ip ? 1u : 0u, seed, rotation, centroid, at, QUANT_TBM, lut_levels);
     float* records = reinterpret_cast<float*>(image.data() + at);
 #pragma omp parallel
     {
@@ -115,7 +115,7 @@ std::vector<char> tbm_image(const BaseRows& base, int bits) {
         for (int64_t u = 0; u < static_cast<int64_t>(spec.num_nodes); ++u) {
             base.read(static_cast<size_t>(u), x.data());
             haar.rotate(x.data(), rotx.data());
-            encode_node_tbm(spec, rotc.data(), rotx.data(), levels, codes.data(),
+            encode_node_tbm(spec, ip, rotc.data(), rotx.data(), levels, codes.data(),
                             records + static_cast<size_t>(u) * words);
         }
     }
@@ -246,7 +246,6 @@ CodebookParams resolve_codebook(CodebookParams params, size_t dim) {
     if (params.quantizer == Quantizer::OPQ && !opq_available()) {
         throw std::invalid_argument("OPQ codebooks need LAPACK and BLAS, which this build did not find");
     }
-    if (turbo && params.metric != Metric::L2) throw std::invalid_argument("TurboQuant codebooks are L2 only");
     if (turbo && fht_length(dim) < 128) {
         throw std::invalid_argument("TurboQuant codebooks need a padded dimension of at least 128");
     }
@@ -259,7 +258,7 @@ std::vector<char> codebook_image(const Vectors& vectors, const CodebookParams& r
     const CodebookParams params = resolve_codebook(requested, base.dim());
     const bool ip = params.metric == Metric::InnerProduct;
     std::vector<char> image;
-    if (params.quantizer == Quantizer::TurboQuant) image = tbm_image(base, params.bits);
+    if (params.quantizer == Quantizer::TurboQuant) image = tbm_image(base, params.bits, ip);
     else if (params.quantizer == Quantizer::PQ) image = pq_image(base, params.bits, params.subspaces, ip);
     else if (params.quantizer == Quantizer::OPQ)
         image = pq_image(base, params.bits, params.subspaces, ip, opq_train(base, params.subspaces));

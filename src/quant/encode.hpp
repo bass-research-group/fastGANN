@@ -128,15 +128,15 @@ struct BuildSpec {
  * residual, then {constant, MSE coefficient} at float quant_words(paddim, code_bits).
  *
  * node_mse dots the int8 rotated query with 255 times the normalized levels and recenters by half the query sum, so
- * with levels symmetric about zero the estimate is constant + ||q - c||^2 + coefficient * <sqrt(paddim) Pi q,
- * normalized level - 1/2>, the query rotated unnormalized as rotate_haar_gpu does.
+ * the estimate is constant + query term + coefficient * <sqrt(paddim) Pi q, normalized level - 1/2>.
+ * The query term is ||q - c||^2 for L2 or -<q, c> for negated inner product. The rotation uses the raw query.
  *
  * @param rotc rotated centroid, paddim floats
  * @param rotx rotated node vector, paddim floats
  * @param levels ascending reconstruction levels of the unit-norm residual, symmetric about zero, 2^code_bits entries
  * @param codes scratch of paddim per-dimension codes
  */
-static inline void encode_node_tbm(const BuildSpec& spec, const float* rotc, const float* rotx,
+static inline void encode_node_tbm(const BuildSpec& spec, bool ip, const float* rotc, const float* rotx,
                                   const std::vector<float>& levels, uint8_t* codes, float* record) {
     const size_t facoff = quant_words(spec.paddim, spec.code_bits);
     const float crange = levels.back() - levels.front();
@@ -153,9 +153,10 @@ static inline void encode_node_tbm(const BuildSpec& spec, const float* rotc, con
         ipc += rotc[k] * levels[codes[k]];
     }
 
-    // factors of |q - c|^2 + |r|^2 - 2 |r| <q - c, levels[codes]>, the level being crange * (normalized - 1/2)
-    record[facoff] = xnorm * xnorm + 2.0f * xnorm * ipc;
-    record[facoff + 1] = -2.0f * xnorm * crange * fhtfix;
+    // Only L2 needs the residual norm squared and the correction for rotating q instead of q - c.
+    const float l2_constant = xnorm * xnorm + 2.0f * xnorm * ipc;
+    record[facoff] = ip ? 0.0f : l2_constant;
+    record[facoff + 1] = (ip ? -1.0f : -2.0f) * xnorm * crange * fhtfix;
 
     uint8_t* code = reinterpret_cast<uint8_t*>(record);
     pack_codes(spec.paddim, spec.code_bits, codes, code);

@@ -37,7 +37,7 @@ inline fastgann::GraphParams graph_params() {
 /** @brief The codebook of the quantized distances. */
 inline fastgann::CodebookParams codebook_params() {
     fastgann::CodebookParams params;
-    params.quantizer = fastgann::Quantizer::RaBitQ;  // RaBitQ, TurboQuant (L2 only), PQ or OPQ
+    params.quantizer = fastgann::Quantizer::RaBitQ;  // RaBitQ, TurboQuant, PQ or OPQ
     params.bits = 0;        // 0 for auto, or RaBitQ 1, 2, 4, 6 or 8; TurboQuant 2, 4 or 6; PQ and OPQ 4 or 8, required
     params.subspaces = 0;   // PQ and OPQ, required: a multiple of 32 (4 bits) or 16 (8 bits), at most the dimension
     params.metric = fastgann::Metric::L2;            // L2 or InnerProduct

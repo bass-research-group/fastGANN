@@ -5,7 +5,7 @@
 // File: "FGNODE01", uint32 version, n, dim, bits, metric (0 L2, 1 IP), uint64 seed. Version 2, RaBitQ, then
 // holds uint32 NODE_ROT_FWHT and the code dimension cdim = node_paddim, the cdim FWHT signs pre-scaled by
 // 1/sqrt(cdim), the rotated centroid[cdim], and n records of ceil(cdim * bits / 32) code words and float f_add,
-// f_rescale. Version 4 adds the uint32 quantizer after cdim; QUANT_TBM (L2, NODE_ROT_HAAR, cdim the power-of-two
+// f_rescale. Version 4 adds the uint32 quantizer after cdim; QUANT_TBM (NODE_ROT_HAAR, cdim the power-of-two
 // padded dim) then holds the Haar rows (HaarRotator::store, cdim x dim), the raw centroid[dim], the 2^bits
 // normalized levels, and records of node_words code words and the factors {constant, MSE coefficient} for the
 // int8 scan; QUANT_PQ (NODE_ROT_NONE, cdim the subspaces) holds the codewords (cdim x pq_width x 2^bits floats), the raw
@@ -64,7 +64,7 @@ public:
 /**
  * @brief Return a codebook image in this format with its n records zeroed, and set records_at to the
  * byte offset of record 0, where an encoder writes the records in place; throws on a wrongly shaped payload.
- * @param metric 0 for L2, 1 for IP; QUANT_TBM needs 0
+ * @param metric 0 for L2, 1 for IP
  * @param seed rotation seed, recorded only
  * @param rotation QUANT_RBQ: the cdim = node_paddim FWHT signs scaled by 1/sqrt(cdim); QUANT_TBM: the Haar rows;
  * QUANT_PQ: the codewords, then for OPQ the rotation R (dim x dim)
@@ -87,7 +87,7 @@ inline std::vector<char> node_image(uint32_t n, uint32_t dim, uint32_t bits, uin
                        : pq    ? pq_words_size(int(dim), int(cdim), int(bits)) + (opq ? size_t(dim) * dim : 0)
                                : size_t(cdim);
     const size_t nlevel = size_t(1) << bits;
-    const bool tail = turbo ? levels.size() == nlevel && metric == 0 &&
+    const bool tail = turbo ? levels.size() == nlevel && metric <= 1 &&
                                   node_valid(quant, static_cast<int>(bits))
                        : pq ? pq_shape_valid(int(dim), int(cdim), int(bits))
                             : quant == QUANT_RBQ && levels.empty();

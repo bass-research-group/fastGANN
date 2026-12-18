@@ -10,8 +10,8 @@ namespace fastgann {
 
 /**
  * @brief Resolve codebook params for base vectors of this dimension: bits 0 becomes model_bits. Throws
- * std::invalid_argument on bits or subspaces the quantizer does not take, PQ without bits and subspaces, TurboQuant with
- * inner product, or TurboQuant below a padded dimension of 128.
+ * std::invalid_argument on unsupported bits or subspaces, missing PQ or OPQ parameters, or a TurboQuant padded
+ * dimension below 128.
  */
 CodebookParams resolve_codebook(CodebookParams params, size_t dim);
 
