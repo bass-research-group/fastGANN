@@ -53,12 +53,37 @@ endforeach()
 # the internal headers of each subsystem. Users see include/ only. Its build flags and OpenMP reach every target that
 # links it ──
 add_library(fastgann STATIC src/api/index.cu src/api/build.cpp src/api/files.cpp
-                            src/graph/symphonyqg_builder.cpp src/index/qg.cu src/quant/codebook.cpp)
+                            src/graph/symphonyqg_builder.cpp src/index/qg.cu src/quant/codebook.cpp src/quant/opq.cpp)
 target_include_directories(fastgann PUBLIC ${PROJECT_SOURCE_DIR}/include PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_options(fastgann PUBLIC
     $<$<COMPILE_LANGUAGE:CUDA>:-O3 -Xcompiler=-fopenmp>
     $<$<COMPILE_LANGUAGE:CXX>:-O3 -march=native -fopenmp>)
 target_link_libraries(fastgann PUBLIC CUDA::cudart gomp PRIVATE CUDA::curand)
+# OPQ training takes an SVD and matrix products from LAPACK and BLAS; without them OPQ codebooks do not build, but load.
+# Unless BLA_VENDOR is given: OpenBLAS, then MKL's sequential layer, then any. Refused: MKL's Intel-threaded layer, which
+# needs Intel's OpenMP runtime beside GCC's and then returns garbage, and 64-bit-integer (ILP64) interfaces
+if(DEFINED BLA_VENDOR)
+    find_package(LAPACK)
+else()
+    foreach(BLA_VENDOR OpenBLAS Intel10_64lp_seq All)
+        find_package(LAPACK QUIET)
+        if(LAPACK_FOUND)
+            message(STATUS "LAPACK for OPQ (${BLA_VENDOR}): ${LAPACK_LIBRARIES}")
+            break()
+        endif()
+    endforeach()
+    unset(BLA_VENDOR)
+endif()
+if(LAPACK_FOUND AND "${LAPACK_LIBRARIES}" MATCHES "mkl_intel_thread|ilp64")
+    message(STATUS "LAPACK ${LAPACK_LIBRARIES} is Intel-threaded MKL or ILP64: OPQ codebooks will not build")
+    set(LAPACK_FOUND FALSE)
+endif()
+if(LAPACK_FOUND)
+    target_compile_definitions(fastgann PRIVATE FASTGANN_LAPACK)
+    target_link_libraries(fastgann PRIVATE ${LAPACK_LIBRARIES})
+else()
+    message(STATUS "LAPACK not found: OPQ codebooks will not build")
+endif()
 
 # ── The graph builder: SymphonyQG (Apache-2.0), the submodule third_party/SymphonyQG at its final upstream commit, as
 # the fastGANN paper's graphs were built. We patch the build-directory copies to expose the neighbor lists and
@@ -165,6 +190,8 @@ if(SKBUILD)
     find_package(pybind11 CONFIG REQUIRED)
     pybind11_add_module(_fastgann MODULE NO_EXTRAS python/bindings.cpp)
     target_link_libraries(_fastgann PRIVATE fastgann)
+    # the installed module finds libraries it links outside the system paths, such as OPQ's LAPACK, where they were found
+    set_target_properties(_fastgann PROPERTIES INSTALL_RPATH_USE_LINK_PATH ON)
     set_target_properties(_fastgann PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
     install(TARGETS _fastgann LIBRARY DESTINATION fastgann)
 endif()

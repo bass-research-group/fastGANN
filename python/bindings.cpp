@@ -125,7 +125,9 @@ PYBIND11_MODULE(_fastgann, m) {
         .value("Uint8", fg::DataType::Uint8);
     py::enum_<fg::Quantizer>(m, "Quantizer")
         .value("RaBitQ", fg::Quantizer::RaBitQ)
-        .value("TurboQuant", fg::Quantizer::TurboQuant);
+        .value("TurboQuant", fg::Quantizer::TurboQuant)
+        .value("PQ", fg::Quantizer::PQ)
+        .value("OPQ", fg::Quantizer::OPQ);
     py::enum_<fg::Metric>(m, "Metric")
         .value("L2", fg::Metric::L2)
         .value("InnerProduct", fg::Metric::InnerProduct);
@@ -167,17 +169,18 @@ PYBIND11_MODULE(_fastgann, m) {
 
     const fg::CodebookParams codebook_defaults;
     py::class_<fg::CodebookParams>(m, "CodebookParams")
-        .def(py::init([](fg::Quantizer quantizer, int bits, fg::Metric metric) {
-            return fg::CodebookParams{quantizer, bits, metric};
+        .def(py::init([](fg::Quantizer quantizer, int bits, fg::Metric metric, int subspaces) {
+            return fg::CodebookParams{quantizer, bits, metric, subspaces};
         }), py::arg("quantizer") = codebook_defaults.quantizer, py::arg("bits") = codebook_defaults.bits,
-            py::arg("metric") = codebook_defaults.metric)
+            py::arg("metric") = codebook_defaults.metric, py::arg("subspaces") = codebook_defaults.subspaces)
         .def("__repr__", [](const fg::CodebookParams& params) {
-            return py::str("CodebookParams(quantizer={}, bits={}, metric={})")
-                .format(params.quantizer, params.bits, params.metric);
+            return py::str("CodebookParams(quantizer={}, bits={}, metric={}, subspaces={})")
+                .format(params.quantizer, params.bits, params.metric, params.subspaces);
         })
         .def_readwrite("quantizer", &fg::CodebookParams::quantizer)
         .def_readwrite("bits", &fg::CodebookParams::bits)
-        .def_readwrite("metric", &fg::CodebookParams::metric);
+        .def_readwrite("metric", &fg::CodebookParams::metric)
+        .def_readwrite("subspaces", &fg::CodebookParams::subspaces);
 
     const fg::CacheRankParams rank_defaults;
     py::class_<fg::CacheRankParams>(m, "CacheRankParams")

@@ -13,16 +13,18 @@
 
 /**
  * @brief Quantizer family, one code per node against a global centroid: RaBitQ over a signed uniform grid
- * (encode_node_rbq) or MSE-only TurboQuant (encode_node_tbm). The values are the quantizer id of version 4 codebooks.
+ * (encode_node_rbq), MSE-only TurboQuant (encode_node_tbm) or product quantization (encode_node_pq). The values are the
+ * quantizer id of version 4 codebooks. A PQ code has one codeword index of `bits` bits per subspace, so its code
+ * dimension is the subspace count.
  */
-enum QuantType { QUANT_RBQ = 0, QUANT_TBM = 1 };
+enum QuantType { QUANT_RBQ = 0, QUANT_TBM = 1, QUANT_PQ = 2 };
 
 /** @brief Bits of one scan group (a nibble), which holds QUANT_NIBBLE_DIMS / bits dimensions; see quant_group. */
 inline constexpr int QUANT_NIBBLE_DIMS = 4;
 
 /** @brief Quantizer family name for log lines. */
 inline const char* quant_name(QuantType quant) {
-    return quant == QUANT_TBM ? "tbqm" : "rbq";
+    return quant == QUANT_TBM ? "tbqm" : quant == QUANT_PQ ? "pq" : "rbq";
 }
 
 /** @brief Dimensions packed into one 4-bit scan group. */
@@ -64,10 +66,11 @@ QUANT_HD inline constexpr bool quant_turbo(QuantType quant) {
 /** @brief Whether a codebook width has a scan, checked by the builders and the index loader. */
 QUANT_HD inline constexpr bool node_valid(QuantType quant, int bits) {
     if (quant == QUANT_TBM) return bits == 2 || bits == 4 || bits == 6;
+    if (quant == QUANT_PQ) return bits == 4 || bits == 8;
     return quant == QUANT_RBQ && (bits == 1 || bits == 2 || bits == 4 || bits == 6 || bits == 8);
 }
 
-/** @brief Factor floats of one record: RaBitQ {f_add, f_rescale}, MSE-only TurboQuant {constant, MSE coefficient}. */
+/** @brief Factor floats of one record: RaBitQ and PQ {f_add, f_rescale}, MSE-only TurboQuant {constant, MSE coefficient}. */
 QUANT_HD inline constexpr int node_factors() {
     return 2;
 }
@@ -75,4 +78,42 @@ QUANT_HD inline constexpr int node_factors() {
 /** @brief 32-bit code words of one record, before its factors. */
 QUANT_HD inline constexpr int node_words(int cdim, int bits) {
     return (cdim * bits + 31) / 32;
+}
+
+/** @brief PQ subspaces one 16-byte code chunk holds; a PQ code has a multiple of it. */
+QUANT_HD inline constexpr int pq_chunk(int bits) {
+    return 128 / bits;
+}
+
+/** @brief First dimension of PQ subspace m; the subspaces split dim as evenly as they can. */
+QUANT_HD inline constexpr int pq_begin(int m, int dim, int subspaces) {
+    return static_cast<int>(static_cast<int64_t>(m) * dim / subspaces);
+}
+
+/** @brief Floats stored per PQ codeword: the widest subspace; a narrower one is zero padded. */
+QUANT_HD inline constexpr int pq_width(int dim, int subspaces) {
+    return (dim + subspaces - 1) / subspaces;
+}
+
+/** @brief Whether a PQ shape has a scan: a supported width, whole 16-byte chunks, and a dimension or more per subspace. */
+QUANT_HD inline constexpr bool pq_shape_valid(int dim, int subspaces, int bits) {
+    return node_valid(QUANT_PQ, bits) && subspaces > 0 && subspaces <= dim && subspaces % pq_chunk(bits) == 0;
+}
+
+/** @brief Floats of a PQ codebook's codewords: subspaces x pq_width x 2^bits. */
+QUANT_HD inline constexpr size_t pq_words_size(int dim, int subspaces, int bits) {
+    return (static_cast<size_t>(subspaces) * pq_width(dim, subspaces)) << bits;
+}
+
+/**
+ * @brief Bytes between two chunks' rows of the PQ lookup table (one byte per codeword, subspace after subspace). 4-bit
+ * rows span 4 banks of shared memory, so 16 more bytes put the rows that lanes on consecutive chunks read apart.
+ */
+QUANT_HD inline constexpr int pq_pitch(int bits) {
+    return (pq_chunk(bits) << bits) + (bits == 4 ? 16 : 0);
+}
+
+/** @brief Bytes of the PQ lookup table of one query, a multiple of 16. */
+QUANT_HD inline constexpr int pq_table_bytes(int bits, int subspaces) {
+    return subspaces / pq_chunk(bits) * pq_pitch(bits);
 }
