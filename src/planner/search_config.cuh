@@ -97,10 +97,13 @@ static __host__ inline ThetaData theta_data(int beam, int degree, int bit_len, i
  * @brief Dynamic shared memory bytes of QuantizedPrunedBeamSearch: the theta_data regions, then a uint4-aligned region
  * holding the larger of the float query transform and the candidate radix scratch. RaBitQ rotates at offset zero
  * before initializing the search buffers, so its allocation covers the larger of the rotation and the live layout.
- * MSE-only TurboQuant keeps the int8 rotated query and 64 level bytes of node_mse_prepare.
+ * MSE-only TurboQuant keeps the int8 rotated query and 64 level bytes of prepare_query_tbm, PQ the table of
+ * prepare_query_pq.
+ * @param subspaces PQ subspaces, unused for the others
  */
 static __host__ inline uint32_t calculate_shared_mem_size(int dim, int beam_sz, int max_deg, int bitlen,
-                                                          int bits, QuantType quant, int theta, bool long_lists) {
+                                                          int bits, QuantType quant, int subspaces, int theta,
+                                                          bool long_lists) {
     size_t padded_dim = 1ULL << static_cast<size_t>(ceilf(log2f(dim)));
     const bool nodeint = quant == QUANT_RBQ;
     if (nodeint) padded_dim = static_cast<size_t>(node_paddim(dim, bits));
@@ -122,6 +125,9 @@ static __host__ inline uint32_t calculate_shared_mem_size(int dim, int beam_sz, 
     if (nodeint) {
         size += node_query_words(bits, static_cast<int>(padded_dim)) * sizeof(int32_t);
         size = static_cast<size_t>(align_up_uintptr(size, alignof(uint4)));
+    } else if (quant == QUANT_PQ) {
+        size += pq_table_bytes(bits, subspaces);
+        transient = static_cast<size_t>(subspaces) * pq_width(dim, subspaces) * sizeof(float);
     } else {
         const int pd = static_cast<int>(padded_dim);
         const int words = bits == 6 ? node_mse_words<6>(pd) : bits == 4 ? node_mse_words<4>(pd) : node_mse_words<2>(pd);

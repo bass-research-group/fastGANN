@@ -86,7 +86,7 @@ inline void pq_train_subspace(const float* train, size_t count, size_t dsub, int
     }
 }
 
-/** @brief Largest distance between two of the 2^bits codewords at words, the span pq_prepare bounds a table row with. */
+/** @brief Largest distance between two of the 2^bits codewords at words; it bounds a row of prepare_query_pq. */
 inline float pq_span(const float* words, size_t dsub, int bits) {
     float best = 0.0f;
     for (int i = 0; i < (1 << bits); ++i) {

@@ -41,7 +41,7 @@ static __device__ __forceinline__ void pick_step(const SearchArgs& args, const S
  * @brief Expand the picked parents into the candidate buffer. Every thread of the block calls it; it ends with a
  * barrier.
  *
- * A single parent (theta 1) runs on warp 0 alone when neighbors and codes are narrow (RaBitQ by code bytes, which
+ * A single parent (theta 1) runs on warp 0 alone when neighbors and codes are narrow (RaBitQ, PQ by code bytes, which
  * drive its estimate work), else block-wide; more parents take one warp each, one or two neighbors per lane.
  * @tparam DEGREE graph degree fixed at compile time, 0 for a runtime one up to SHORT_DEGREE_MAX, or LONG_DEGREE, which
  * goes to expand_long
@@ -58,7 +58,7 @@ static __device__ __forceinline__ void expand(size_t padded_dim, int max_degree,
         return;
     }
     const bool single_parent = state.policy.adaptive_spec_degree == 1;
-    const bool narrow_code = QUANT == QUANT_RBQ ? quant_bytes(padded_dim, CODEBITS) <= 64 : padded_dim <= 8 * WARP_SIZE;
+    const bool narrow_code = QUANT != QUANT_TBM ? quant_bytes(padded_dim, CODEBITS) <= 64 : padded_dim <= 8 * WARP_SIZE;
     if (single_parent && narrow_code && max_degree <= WARP_SIZE) {
         collect_phase1_candidates_warp<CODEBITS, QUANT>(
             padded_dim, max_degree, &state.qf, graph, code, buf.hash, bitlen, buf.parents, layout.cand, &state.policy,

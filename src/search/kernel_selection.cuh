@@ -52,7 +52,7 @@ static SearchKernel pick_shape(int code_dims, NEXT next) {
 /**
  * @brief Whether a combination is compiled.
  *
- * Every width of both quantizers (node_valid) at degree 32, runtime or LONG_DEGREE, float or uint8 rows; SEARCH_SHAPES
+ * Every width of the quantizers (node_valid) at degree 32, runtime or LONG_DEGREE, float or uint8 rows; SEARCH_SHAPES
  * for RaBitQ float rows. Every instance serves split slots and packed records (node_load).
  * CODEDIM and DEGREE are 0 for runtime; byte means the rows store the raw vector as uint8.
  */
@@ -94,7 +94,7 @@ static SearchKernel select_kernel(KernelKey key) {
         key.degree = 0;
     }
     auto find = [](const KernelKey& k) {
-        return pick<QUANT_RBQ, QUANT_TBM>(k.quant, [&](auto q) {
+        return pick<QUANT_RBQ, QUANT_TBM, QUANT_PQ>(k.quant, [&](auto q) {
         return pick<1, 2, 4, 6, 8>(k.qbits, [&](auto b) {
         return pick_shape<decltype(b)::value>(k.code_dims, [&](auto c) {
         return pick<0, 32, LONG_DEGREE>(k.degree, [&](auto d) {

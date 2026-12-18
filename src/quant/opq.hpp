@@ -1,7 +1,7 @@
 #pragma once
 // Host-side OPQ (non-parametric, Ge et al. 2013): the learned rotation in front of a PQ code, trained as Faiss's
 // OPQMatrix trains it. The PQ codebook is then built on the rotated vectors (codebook.cpp); the kernels rotate each
-// query before building its table (pq_prepare).
+// query before building its table (prepare_query_pq).
 
 #include <cstddef>
 #include <vector>

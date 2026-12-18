@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -26,7 +27,7 @@ struct CliConfig {
     std::vector<std::string> graph_files;
     std::vector<std::string> codebooks;   // empty: the load builds them under codebook
     fastgann::CodebookParams codebook;
-    bool codebook_flags = false;          // -quantizer, -bits or -metric given
+    bool codebook_flags = false;          // -quantizer, -bits, -subspaces or -metric given
     std::vector<std::string> cache_preloads;
     std::string query_file;
     std::string gt_file;
@@ -93,9 +94,11 @@ static void print_usage(const char* prog) {
             "\n"
             "Codebook:\n"
             "  -node-codebook <file>   saved codebook; sets the quantizer, bits and metric\n"
-            "  -quantizer rbq|tbm      without -node-codebook, the load builds one: RaBitQ (default)\n"
-            "                          or MSE-only TurboQuant\n"
+            "  -quantizer rbq|tbm|pq|opq  without -node-codebook, the load builds one: RaBitQ (default),\n"
+            "                          MSE-only TurboQuant, product quantization, or PQ after a learned\n"
+            "                          rotation (OPQ)\n"
             "  -bits <n>|auto          its bits; auto (default) picks from the dimension\n"
+            "  -subspaces <n>          its PQ or OPQ subspaces; PQ and OPQ need -bits and -subspaces\n"
             "  -metric l2|ip           its metric (default l2)\n"
             "\n"
             "Search:\n"
@@ -191,11 +194,21 @@ static bool parse_cli(int argc, char** argv, CliConfig& cfg) {
         } else if (arg == "-node-codebook") {
             cfg.codebooks = split_file_list(value);
         } else if (arg == "-quantizer") {
-            if (value != "rbq" && value != "tbm") {
-                log_error("Invalid -quantizer: %s (expected rbq or tbm)\n", value.c_str());
+            if (value != "rbq" && value != "tbm" && value != "pq" && value != "opq") {
+                log_error("Invalid -quantizer: %s (expected rbq, tbm, pq or opq)\n", value.c_str());
                 return false;
             }
-            cfg.codebook.quantizer = value == "tbm" ? fastgann::Quantizer::TurboQuant : fastgann::Quantizer::RaBitQ;
+            cfg.codebook.quantizer = value == "tbm"   ? fastgann::Quantizer::TurboQuant
+                                     : value == "pq"  ? fastgann::Quantizer::PQ
+                                     : value == "opq" ? fastgann::Quantizer::OPQ
+                                                      : fastgann::Quantizer::RaBitQ;
+            cfg.codebook_flags = true;
+        } else if (arg == "-subspaces") {
+            if (!is_positive_integer(value.c_str()) || std::strtol(value.c_str(), nullptr, 10) > INT_MAX) {
+                log_error("Invalid -subspaces value: %s\n", value.c_str());
+                return false;
+            }
+            cfg.codebook.subspaces = static_cast<int>(std::strtol(value.c_str(), nullptr, 10));
             cfg.codebook_flags = true;
         } else if (arg == "-bits") {
             if (value != "auto" && !is_positive_integer(value.c_str())) {
@@ -272,7 +285,7 @@ static bool parse_cli(int argc, char** argv, CliConfig& cfg) {
         return false;
     }
     if (!cfg.codebooks.empty() && cfg.codebook_flags) {
-        log_error("-quantizer, -bits and -metric build a codebook at load; a saved -node-codebook sets its own\n");
+        log_error("-quantizer, -bits, -subspaces and -metric build a codebook at load; a saved -node-codebook sets its own\n");
         return false;
     }
     const size_t shards = static_cast<size_t>(cfg.total_shards);

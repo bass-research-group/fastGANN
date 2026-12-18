@@ -24,14 +24,16 @@ struct CodeView {
     const float* facts = nullptr;    // node 0's {f_add, f_rescale}
     uint32_t stride = 0;             // code slot bytes
     uint32_t fact_stride = 0;         // bytes between consecutive nodes' factor pairs
-    const float* signs = nullptr;    // the FWHT signs of RaBitQ codes, TurboQuant's Haar rows
-    const float* levels = nullptr;   // TurboQuant levels, nullptr for RaBitQ
-    const float* center = nullptr;   // rotated global centroid of RaBitQ codes, the raw centroid of TurboQuant codes
+    const float* signs = nullptr;    // the FWHT signs of RaBitQ codes, TurboQuant's Haar rows, PQ's codewords
+    const float* levels = nullptr;   // TurboQuant levels, PQ's codeword spans, nullptr for RaBitQ
+    const float* center = nullptr;   // global centroid: rotated for RaBitQ and OPQ codes, raw for the others
+    int subspaces = 0;               // PQ subspaces
 };
 
 /** @brief One launch: the queries, the outputs and the search settings. */
 struct SearchArgs {
     const float* queries = nullptr;  // nq rows of dim floats zero-padded to a multiple of 4
+    const float* opq_queries = nullptr;  // OPQ: the queries rotated by R, laid out like queries; nullptr otherwise
     INDEX_T* ids = nullptr;          // result ids, nq x K, padded with MAX_INDEX
     float* dists = nullptr;          // result distances, nq x K, padded with FLT_MAX
     uint32_t* iters = nullptr;       // iteration count per query
@@ -90,7 +92,7 @@ struct SearchBuffers {
     DISTANCE_T* parentdist; // their distances
     float* rotated;         // rotated query, live through query preparation only
     int32_t* nodequery;     // RaBitQ packed int8 query
-    uint8_t* lut;           // MSE-only TurboQuant int8 query and 64 level bytes
+    uint8_t* lut;           // MSE-only TurboQuant int8 query and 64 level bytes, or the PQ table
     void* radix;            // radix sort scratch, only above 256 candidates
 };
 
@@ -115,8 +117,11 @@ static __device__ __forceinline__ SearchBuffers init_shared_memory(char* shared_
         buf.rotated = reinterpret_cast<float*>(shared_memory);
         buf.nodequery = reinterpret_cast<int32_t*>(allocate_shared_tail_array<uint4>(
             tail_base, (node_query_words(CODEBITS, padded_dim) + 3) >> 2));
+    } else if constexpr (QUANT == QUANT_PQ) {
+        buf.lut = reinterpret_cast<uint8_t*>(
+            allocate_shared_tail_array<uint4>(tail_base, pq_table_bytes(CODEBITS, padded_dim) >> 4));
     } else {
-        // MSE-only TurboQuant codes read the int8 rotated query of node_mse_prepare, then 64 level bytes
+        // MSE-only TurboQuant codes read the int8 rotated query of prepare_query_tbm, then 64 level bytes
         const int words = node_mse_words<CODEBITS>(padded_dim) + 16;
         buf.lut = reinterpret_cast<uint8_t*>(allocate_shared_tail_array<uint4>(tail_base, words >> 2));
     }
