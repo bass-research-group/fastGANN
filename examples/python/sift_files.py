@@ -29,8 +29,9 @@ def graph_params():
 def codebook_params():
     """The codebook of the quantized distances."""
     params = fastgann.CodebookParams()
-    params.quantizer = fastgann.Quantizer.RaBitQ  # RaBitQ or TurboQuant (L2 only)
-    params.bits = 0                               # 0 for auto, or RaBitQ 1, 2, 4, 6 or 8; TurboQuant 2, 4 or 6
+    params.quantizer = fastgann.Quantizer.RaBitQ  # RaBitQ, TurboQuant (L2 only), PQ or OPQ
+    params.bits = 0       # 0 for auto, or RaBitQ 1, 2, 4, 6 or 8; TurboQuant 2, 4 or 6; PQ and OPQ 4 or 8, required
+    params.subspaces = 0  # PQ and OPQ, required: a multiple of 32 (4 bits) or 16 (8 bits), at most the dimension
     params.metric = fastgann.Metric.L2            # L2 or InnerProduct
     return params
 
@@ -66,13 +67,17 @@ def graph_path():
 
 
 def codebook_path():
-    """The codebook file, named by quantizer, bits and metric: sift/sift.rabitq4.l2.codebook."""
+    """The codebook file, named by quantizer, bits, PQ subspaces and metric: sift/sift.rabitq4.l2.codebook,
+    sift/sift.pq8x32.l2.codebook."""
     params = codebook_params()
-    quantizer = "rabitq" if params.quantizer == fastgann.Quantizer.RaBitQ else "turbo"
+    names = {fastgann.Quantizer.RaBitQ: "rabitq", fastgann.Quantizer.TurboQuant: "turbo",
+             fastgann.Quantizer.PQ: "pq", fastgann.Quantizer.OPQ: "opq"}
+    pq = params.quantizer in (fastgann.Quantizer.PQ, fastgann.Quantizer.OPQ)
     # auto bits are named by the width they pick for this base
     bits = params.bits or fastgann.model_bits(params.quantizer, file_dim(base_path))
+    shape = f"{bits}x{params.subspaces}" if pq else f"{bits}"
     metric = "l2" if params.metric == fastgann.Metric.L2 else "ip"
-    return f"sift/sift.{quantizer}{bits}.{metric}.codebook"
+    return f"sift/sift.{names[params.quantizer]}{shape}.{metric}.codebook"
 
 
 def cache_rank_path():

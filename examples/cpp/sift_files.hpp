@@ -37,8 +37,9 @@ inline fastgann::GraphParams graph_params() {
 /** @brief The codebook of the quantized distances. */
 inline fastgann::CodebookParams codebook_params() {
     fastgann::CodebookParams params;
-    params.quantizer = fastgann::Quantizer::RaBitQ;  // RaBitQ or TurboQuant (L2 only)
-    params.bits = 0;                                 // 0 for auto, or RaBitQ 1, 2, 4, 6 or 8; TurboQuant 2, 4 or 6
+    params.quantizer = fastgann::Quantizer::RaBitQ;  // RaBitQ, TurboQuant (L2 only), PQ or OPQ
+    params.bits = 0;        // 0 for auto, or RaBitQ 1, 2, 4, 6 or 8; TurboQuant 2, 4 or 6; PQ and OPQ 4 or 8, required
+    params.subspaces = 0;   // PQ and OPQ, required: a multiple of 32 (4 bits) or 16 (8 bits), at most the dimension
     params.metric = fastgann::Metric::L2;            // L2 or InnerProduct
     return params;
 }
@@ -66,14 +67,20 @@ inline size_t file_dim(const std::string& path) {
 /** @brief The graph file, named by its degree: sift/sift.deg32.graph. */
 inline std::string graph_path() { return "sift/sift.deg" + std::to_string(graph_params().degree) + ".graph"; }
 
-/** @brief The codebook file, named by its quantizer, bits and metric: sift/sift.rabitq4.l2.codebook. */
+/**
+ * @brief The codebook file, named by its quantizer, bits, PQ subspaces and metric: sift/sift.rabitq4.l2.codebook,
+ * sift/sift.pq8x32.l2.codebook.
+ */
 inline std::string codebook_path() {
     const fastgann::CodebookParams params = codebook_params();
-    const bool rabitq = params.quantizer == fastgann::Quantizer::RaBitQ;
+    static const char* const names[] = {"rabitq", "turbo", "pq", "opq"};
+    const std::string name = names[static_cast<int>(params.quantizer)];
+    const bool pq = params.quantizer == fastgann::Quantizer::PQ || params.quantizer == fastgann::Quantizer::OPQ;
     // auto bits are named by the width they pick for this base
     const int bits = params.bits != 0 ? params.bits : fastgann::model_bits(params.quantizer, file_dim(base_path));
+    const std::string shape = std::to_string(bits) + (pq ? "x" + std::to_string(params.subspaces) : "");
     const std::string metric = params.metric == fastgann::Metric::L2 ? "l2" : "ip";
-    return "sift/sift." + std::string(rabitq ? "rabitq" : "turbo") + std::to_string(bits) + "." + metric + ".codebook";
+    return "sift/sift." + name + shape + "." + metric + ".codebook";
 }
 
 /** @brief The cache rank file, named by the degree of the graph it ranks: sift/sift.deg32.hubrank. */

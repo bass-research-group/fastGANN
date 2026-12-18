@@ -93,7 +93,7 @@ static void print_usage(const char* prog) {
             "  -sweep K:b1,b2,...      top-k and its beam sizes; repeatable\n"
             "\n"
             "Codebook:\n"
-            "  -node-codebook <file>   saved codebook; sets the quantizer, bits and metric\n"
+            "  -node-codebook <file>   saved codebook; sets the quantizer, bits, subspaces and metric\n"
             "  -quantizer rbq|tbm|pq|opq  without -node-codebook, the load builds one: RaBitQ (default),\n"
             "                          MSE-only TurboQuant, product quantization, or PQ after a learned\n"
             "                          rotation (OPQ)\n"

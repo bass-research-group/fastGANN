@@ -190,9 +190,20 @@ if(SKBUILD)
     find_package(pybind11 CONFIG REQUIRED)
     pybind11_add_module(_fastgann MODULE NO_EXTRAS python/bindings.cpp)
     target_link_libraries(_fastgann PRIVATE fastgann)
-    # the installed module finds libraries it links outside the system paths, such as OPQ's LAPACK, where they were found
+    # the installed module finds libraries it links outside the system paths where they were found. OPQ's LAPACK gets
+    # its folders named: CMake leaves out folders the compiler searches by default, as module systems set up for MKL.
     set_target_properties(_fastgann PROPERTIES INSTALL_RPATH_USE_LINK_PATH ON)
-    set_target_properties(_fastgann PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
+    if(LAPACK_FOUND)
+        set(_dirs)
+        foreach(_lib IN LISTS LAPACK_LIBRARIES)
+            get_filename_component(_dir "${_lib}" DIRECTORY)
+            if(IS_ABSOLUTE "${_lib}" AND NOT _dir MATCHES "^/(usr/)?lib")
+                list(APPEND _dirs "${_dir}")
+            endif()
+        endforeach()
+        list(REMOVE_DUPLICATES _dirs)
+        set_property(TARGET _fastgann APPEND PROPERTY INSTALL_RPATH ${_dirs})
+    endif()
     install(TARGETS _fastgann LIBRARY DESTINATION fastgann)
 endif()
 

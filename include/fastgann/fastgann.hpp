@@ -80,8 +80,8 @@ struct Shard {
     /** @brief Fixed-degree graph file: uint32 n, degree, then n x degree neighbor ids. */
     std::string graph;
     /**
-     * @brief Saved codebook of these vectors, optional. Its header decides the quantizer, bits and metric; without
-     * one the load builds a codebook under LoadParams::codebook.
+     * @brief Saved codebook of these vectors, optional. Its header decides the quantizer, bits, subspaces and metric;
+     * without one the load builds a codebook under LoadParams::codebook.
      */
     std::string codebook;
     /** @brief Saved cache rank of this graph, optional; an out-of-core load without one builds it. */
@@ -270,8 +270,8 @@ private:
  *
  * @param vectors the base vectors, in the id order of the graph they will load with
  * @param path output codebook file
- * @throws std::invalid_argument on bits the quantizer does not take, TurboQuant with inner product, or bad vectors,
- * std::runtime_error on a file error
+ * @throws std::invalid_argument on bits or subspaces the quantizer does not take, TurboQuant with inner product, OPQ
+ * in a build without LAPACK, or bad vectors, std::runtime_error on a file error
  */
 void build_codebook(const Vectors& vectors, const std::string& path, const CodebookParams& params = {});
 
