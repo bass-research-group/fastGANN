@@ -141,9 +141,8 @@ private:
         for (size_t j = 0; j < centers; ++j)
             if (!std::isfinite(center_[j])) throw std::runtime_error("Nonfinite node centroid");
         if (turbo) {
-            level_ptr_ = static_cast<float*>(aligned_alloc(64, (num_levels_ * 4 + 63) & ~size_t(63)));
-            if (!level_ptr_) throw std::bad_alloc();
-            fc.read(reinterpret_cast<char*>(level_ptr_), num_levels_ * 4);
+            levels_.resize(num_levels_);
+            fc.read(reinterpret_cast<char*>(levels_.data()), num_levels_ * 4);
         }
 
         // [2] graph header
@@ -181,7 +180,7 @@ private:
         }
         if (!fc) throw std::runtime_error("Truncated node codebook: " + node_path);
         if (!fg) throw std::runtime_error("Truncated node graph");
-        data_ = rows.release();
+        data_ = std::move(rows);
         log_info("Loaded index: %s %d-bit, %zu nodes, dim %zu, degree %d, %s rows\n", quant_name(quant_type_), code_bits_, n,
                 dim, degree, byte_ ? "uint8" : "fp32");
     }
@@ -192,12 +191,10 @@ public:
 
     ~QuantizationGraph() {
         gpu_release();
-        free(data_);
-        free(level_ptr_);
     }
 
     /** @brief Return the node rows. */
-    inline const float* get_data_ptr() const { return data_; }
+    inline const float* get_data_ptr() const { return data_.get(); }
     inline size_t get_data_bytes() const { return num_nodes_ * row_offset_ * sizeof(float); }
     /** @brief Return the byte size of the rotation. */
     inline size_t get_signs_bytes() const { return rotation_.size() * sizeof(float); }
@@ -332,8 +329,8 @@ private:
     // row offsets, in floats
     size_t neighbor_offset_;
     size_t row_offset_;
-    float* data_ = nullptr;
-    float* level_ptr_ = nullptr;
+    std::unique_ptr<float, decltype(&free)> data_{nullptr, &free};  // node rows, from huge_rows
+    std::vector<float> levels_;  // TurboQuant levels
     size_t num_levels_ = 0;
     QuantType quant_type_ = QUANT_RBQ;
     int code_bits_ = 1;
@@ -380,7 +377,7 @@ inline void QuantizationGraph::gpu_upload() {
     // [2] Raw rows for cached search stay in host memory.
     if (resident_rows) {
         CUDA_CHECK(cudaMalloc((void**)&d_data_, get_data_bytes()));
-        CUDA_CHECK(cudaMemcpy(d_data_, data_, get_data_bytes(), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d_data_, data_.get(), get_data_bytes(), cudaMemcpyHostToDevice));
     }
     CUDA_CHECK(cudaMalloc((void**)&d_signs_, get_signs_bytes()));
     CUDA_CHECK(cudaMemcpy(d_signs_, rotation_.data(), get_signs_bytes(), cudaMemcpyHostToDevice));
@@ -388,7 +385,7 @@ inline void QuantizationGraph::gpu_upload() {
     CUDA_CHECK(cudaMemcpy(d_center_, center_.data(), get_center_bytes(), cudaMemcpyHostToDevice));
     if (get_level_bytes() > 0) {
         CUDA_CHECK(cudaMalloc((void**)&d_level_, get_level_bytes()));
-        CUDA_CHECK(cudaMemcpy(d_level_, level_ptr_, get_level_bytes(), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d_level_, levels_.data(), get_level_bytes(), cudaMemcpyHostToDevice));
     }
 
     // [3] codes, packed (node_pack; d_facts_ stays null, the factors ride in d_codes_) or split. Packed records go up
