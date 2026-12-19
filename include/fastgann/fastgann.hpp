@@ -22,8 +22,11 @@ enum class LogLevel : int { error = 0, warn = 1, info = 2, debug = 3 };
 /** @brief Element type of the base vectors: Float32 (.fvecs, float data) or Uint8 (.bvecs, uint8_t data). */
 enum class DataType { Float32, Uint8 };
 
-/** @brief Quantizer of a codebook: RaBitQ (L2 or inner product) or MSE-only TurboQuant (L2). */
-enum class Quantizer { RaBitQ, TurboQuant };
+/**
+ * @brief Codebook quantizer for L2 or inner product: RaBitQ, MSE-only TurboQuant, PQ or OPQ (PQ after a learned
+ * rotation). Building OPQ requires LAPACK.
+ */
+enum class Quantizer { RaBitQ, TurboQuant, PQ, OPQ };
 
 /** @brief Search metric of a codebook. Inner-product distances come back negated, so smaller is nearer. */
 enum class Metric { L2, InnerProduct };
@@ -77,8 +80,8 @@ struct Shard {
     /** @brief Fixed-degree graph file: uint32 n, degree, then n x degree neighbor ids. */
     std::string graph;
     /**
-     * @brief Saved codebook of these vectors, optional. Its header decides the quantizer, bits and metric; without
-     * one the load builds a codebook under LoadParams::codebook.
+     * @brief Saved codebook of these vectors, optional. Its header decides the quantizer, bits, subspaces and metric;
+     * without one the load builds a codebook under LoadParams::codebook.
      */
     std::string codebook;
     /** @brief Saved cache rank of this graph, optional; an out-of-core load without one builds it. */
@@ -88,13 +91,18 @@ struct Shard {
 /** @brief How build_codebook, or a load without a saved codebook, quantizes the base vectors. */
 struct CodebookParams {
     Quantizer quantizer = Quantizer::RaBitQ;
-    int bits = 0;                         // 0: model_bits; else RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6
-    Metric metric = Metric::L2;           // TurboQuant: L2 only
+    // 0: model_bits; else per dimension RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6; PQ and OPQ, required: 4 or 8
+    // per subspace
+    int bits = 0;
+    Metric metric = Metric::L2;
+    // PQ and OPQ only, required: a multiple of 32 (4 bits) or 16 (8 bits), at most the dimension
+    int subspaces = 0;
 };
 
 /**
  * @brief The bits a codebook gets with CodebookParams::bits = 0. RaBitQ follows the dimension, as the qbit model of
- * the fastGANN paper: 4 below 207 dimensions, 2 below 827, else 1. TurboQuant takes 4.
+ * the fastGANN paper: 4 below 207 dimensions, 2 below 827, else 1. TurboQuant takes 4. PQ and OPQ have none and throw
+ * std::invalid_argument: their codebooks need bits and subspaces given.
  */
 int model_bits(Quantizer quantizer, size_t dim);
 
@@ -262,7 +270,7 @@ private:
  *
  * @param vectors the base vectors, in the id order of the graph they will load with
  * @param path output codebook file
- * @throws std::invalid_argument on bits the quantizer does not take, TurboQuant with inner product, or bad vectors,
+ * @throws std::invalid_argument on unsupported bits or subspaces, OPQ without LAPACK, or invalid vectors,
  * std::runtime_error on a file error
  */
 void build_codebook(const Vectors& vectors, const std::string& path, const CodebookParams& params = {});

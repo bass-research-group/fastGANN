@@ -4,7 +4,7 @@ Run the SIFT1M examples from this directory (`cd examples`). Both languages shar
 
 ### 0. Compile fastGANN
 
-This step runs from the repository root; every later step runs from `examples/`. Compile for the language you use, or both. The first build compiles the kernels for the detected GPU and takes about 10 minutes.
+Run this step from the repository root and the remaining steps from `examples/`. Build the C++ examples, install the Python package, or do both. The first build compiles the kernels for the detected GPU and takes about 25-30 minutes.
 
 For C++, build the library and the example programs into `build/`:
 
@@ -59,8 +59,9 @@ inline fastgann::GraphParams graph_params() {
 
 inline fastgann::CodebookParams codebook_params() {
     fastgann::CodebookParams params;
-    params.quantizer = fastgann::Quantizer::RaBitQ;  // RaBitQ or TurboQuant (L2 only)
-    params.bits = 0;                                 // 0 for auto, or RaBitQ 1, 2, 4, 6 or 8; TurboQuant 2, 4 or 6
+    params.quantizer = fastgann::Quantizer::RaBitQ;  // RaBitQ, TurboQuant, PQ or OPQ
+    params.bits = 0;        // 0 for auto, or RaBitQ 1, 2, 4, 6 or 8; TurboQuant 2, 4 or 6; PQ and OPQ 4 or 8, required
+    params.subspaces = 0;   // PQ and OPQ, required: a multiple of 32 (4 bits) or 16 (8 bits), at most the dimension
     params.metric = fastgann::Metric::L2;            // L2 or InnerProduct
     return params;
 }
@@ -79,7 +80,7 @@ inline fastgann::CacheRankParams cache_rank_params() {
 
 To reuse a graph built elsewhere, put it at `sift/sift.deg32.graph`. The file starts with a `uint32` node count and `uint32` degree, followed by node count × degree `uint32` neighbor IDs. Refer to [Building and converting graphs](../third_party/GRAPHS.md) on how to build and convert DiskANN and CAGRA graphs.
 
-With `bits = 0`, fastGANN automatically selects the best bit length for the current dataset, which is 4 bit for SIFT1M. To build a codebook on every load, leave `shard.codebook` empty in step 4 and set `load_params.codebook` to your `CodebookParams`.
+With `bits = 0`, fastGANN automatically selects the best bit length for the current dataset, which is 4 bit for SIFT1M. `PQ` and `OPQ` have no automatic choice: set both `bits` and `subspaces`, for example 8 and 32 for SIFT1M. To build a codebook on every load, leave `shard.codebook` empty in step 4 and set `load_params.codebook` to your `CodebookParams`.
 
 The rank determines which nodes' raw vectors and adjacency lists go into the GPU cache first. The rest stay in host memory. Only an out-of-core search uses it.
 

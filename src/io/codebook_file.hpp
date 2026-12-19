@@ -5,11 +5,14 @@
 // File: "FGNODE01", uint32 version, n, dim, bits, metric (0 L2, 1 IP), uint64 seed. Version 2, RaBitQ, then
 // holds uint32 NODE_ROT_FWHT and the code dimension cdim = node_paddim, the cdim FWHT signs pre-scaled by
 // 1/sqrt(cdim), the rotated centroid[cdim], and n records of ceil(cdim * bits / 32) code words and float f_add,
-// f_rescale. Version 4 adds the uint32 quantizer after cdim; QUANT_TBM (L2, NODE_ROT_HAAR, cdim the power-of-two
+// f_rescale. Version 4 adds the uint32 quantizer after cdim; QUANT_TBM (NODE_ROT_HAAR, cdim the power-of-two
 // padded dim) then holds the Haar rows (HaarRotator::store, cdim x dim), the raw centroid[dim], the 2^bits
 // normalized levels, and records of node_words code words and the factors {constant, MSE coefficient} for the
-// int8 scan. Rejected: version 1, dense-rotation RaBitQ (rotation tag 1 under QUANT_RBQ), and version 3, whose
-// TurboQuant files carry the old quantizer ids (2 MSE-only, 1 with a QJL sign stage) and need rebuilding.
+// int8 scan; QUANT_PQ (NODE_ROT_NONE, cdim the subspaces) holds the codewords (cdim x pq_width x 2^bits floats), the raw
+// centroid[dim], each subspace's largest codeword distance, and records like version 2's. OPQ is QUANT_PQ under
+// NODE_ROT_OPQ: its learned rotation R (dim x dim, x' = R x) follows the codewords, and the centroid is rotated.
+// Rejected: version 1, dense-rotation RaBitQ (rotation tag 1 under QUANT_RBQ), and version 3, whose TurboQuant files
+// carry the old quantizer ids (2 MSE-only, 1 with a QJL sign stage) and need rebuilding.
 
 #include <cmath>
 #include <cstddef>
@@ -25,9 +28,20 @@
 #include "common/types.hpp"
 #include "quant/layout.hpp"
 
-/** @brief Codebook rotation tags: the FWHT signs of RaBitQ codes, the Haar rows of TurboQuant codes. */
+/**
+ * @brief Codebook rotation tags: the FWHT signs of RaBitQ codes, the Haar rows of TurboQuant codes, none for PQ codes,
+ * and OPQ's learned rotation for PQ codes.
+ */
 inline constexpr uint32_t NODE_ROT_FWHT = 0;
 inline constexpr uint32_t NODE_ROT_HAAR = 1;
+inline constexpr uint32_t NODE_ROT_NONE = 2;
+inline constexpr uint32_t NODE_ROT_OPQ = 3;
+
+/** @brief The rotation tag of a quantizer's codebooks; opq picks OPQ's for QUANT_PQ. */
+inline constexpr uint32_t node_rotation(QuantType quant, bool opq = false) {
+    if (quant == QUANT_PQ) return opq ? NODE_ROT_OPQ : NODE_ROT_NONE;
+    return quant == QUANT_TBM ? NODE_ROT_HAAR : NODE_ROT_FWHT;
+}
 
 /** @brief A codebook to load: a file, or an image in memory in the same format (node_image). */
 struct CodebookSource {
@@ -50,31 +64,39 @@ public:
 /**
  * @brief Return a codebook image in this format with its n records zeroed, and set records_at to the
  * byte offset of record 0, where an encoder writes the records in place; throws on a wrongly shaped payload.
- * @param metric 0 for L2, 1 for IP; QUANT_TBM needs 0
+ * @param metric 0 for L2, 1 for IP
  * @param seed rotation seed, recorded only
- * @param rotation QUANT_RBQ: the cdim = node_paddim FWHT signs scaled by 1/sqrt(cdim); QUANT_TBM: the Haar rows
- * @param centroid QUANT_RBQ: rotated centroid, cdim floats; QUANT_TBM: raw centroid, dim floats
- * @param quant QUANT_RBQ writes version 2; QUANT_TBM writes version 4 with the levels
- * @param levels MSE-only TurboQuant normalized levels, 2^bits entries, empty for QUANT_RBQ
+ * @param rotation QUANT_RBQ: the cdim = node_paddim FWHT signs scaled by 1/sqrt(cdim); QUANT_TBM: the Haar rows;
+ * QUANT_PQ: the codewords, then for OPQ the rotation R (dim x dim)
+ * @param centroid QUANT_RBQ: rotated centroid, cdim floats; OPQ: R times the centroid, dim floats; the others: raw
+ * centroid, dim floats
+ * @param quant QUANT_RBQ writes version 2; the others write version 4 with the levels
+ * @param levels MSE-only TurboQuant normalized levels, 2^bits entries; QUANT_PQ: the largest codeword distance of each
+ * subspace, which sets the subspace count; empty for QUANT_RBQ
+ * @param opq QUANT_PQ only: the codebook is OPQ's, with R after the codewords
  */
 inline std::vector<char> node_image(uint32_t n, uint32_t dim, uint32_t bits, uint32_t metric, uint64_t seed,
                                     const std::vector<float>& rotation, const std::vector<float>& centroid,
                                     size_t& records_at, QuantType quant = QUANT_RBQ,
-                                    const std::vector<float>& levels = {}) {
-    const bool turbo = quant_turbo(quant);
+                                    const std::vector<float>& levels = {}, bool opq = false) {
+    const bool turbo = quant_turbo(quant), pq = quant == QUANT_PQ;
     const uint32_t cdim = turbo ? uint32_t(1) << static_cast<uint32_t>(std::ceil(std::log2(dim)))
+                        : pq    ? static_cast<uint32_t>(levels.size())
                                 : static_cast<uint32_t>(node_paddim(int(dim), int(bits)));
-    const size_t rsize = turbo ? size_t(cdim) * dim : size_t(cdim);
+    const size_t rsize = turbo ? size_t(cdim) * dim
+                       : pq    ? pq_words_size(int(dim), int(cdim), int(bits)) + (opq ? size_t(dim) * dim : 0)
+                               : size_t(cdim);
     const size_t nlevel = size_t(1) << bits;
-    const bool tail = turbo ? levels.size() == nlevel && metric == 0 &&
+    const bool tail = turbo ? levels.size() == nlevel && metric <= 1 &&
                                   node_valid(quant, static_cast<int>(bits))
+                       : pq ? pq_shape_valid(int(dim), int(cdim), int(bits))
                             : quant == QUANT_RBQ && levels.empty();
-    if (!tail || rotation.size() != rsize || centroid.size() != (turbo ? dim : cdim))
+    if (!tail || (opq && !pq) || rotation.size() != rsize || centroid.size() != (turbo || pq ? dim : cdim))
         throw std::runtime_error("Node-codebook payload shape mismatch");
     const size_t words = static_cast<size_t>(node_words(static_cast<int>(cdim), static_cast<int>(bits)));
-    const uint32_t head[5] = {turbo ? 4u : 2u, n, dim, bits, metric};
-    const uint32_t extra[3] = {turbo ? NODE_ROT_HAAR : NODE_ROT_FWHT, cdim, static_cast<uint32_t>(quant)};
-    const size_t extras = turbo ? 12 : 8;
+    const uint32_t head[5] = {turbo || pq ? 4u : 2u, n, dim, bits, metric};
+    const uint32_t extra[3] = {node_rotation(quant, opq), cdim, static_cast<uint32_t>(quant)};
+    const size_t extras = turbo || pq ? 12 : 8;
     records_at = 8 + sizeof(head) + sizeof(seed) + extras + (rotation.size() + centroid.size() + levels.size()) * 4;
     std::vector<char> image(records_at + size_t(n) * (words + node_factors()) * 4, 0);
     char* at = image.data();

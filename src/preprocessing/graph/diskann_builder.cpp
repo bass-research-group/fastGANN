@@ -4,9 +4,9 @@
 #include <vector>
 
 #include "common/log.hpp"
-#include "files/graph_file.hpp"
-#include "files/output_file.hpp"
-#include "graph/builders.hpp"
+#include "io/graph_file.hpp"
+#include "io/output_file.hpp"
+#include "preprocessing/graph/builders.hpp"
 #include "index.h"
 
 namespace {

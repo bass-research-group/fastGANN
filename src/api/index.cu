@@ -19,14 +19,14 @@
 #include "common/log.hpp"
 #include "common/types.hpp"
 #include "common/utils.cuh"
-#include "files/codebook_file.hpp"
-#include "files/graph_file.hpp"
-#include "files/vector_file.hpp"
 #include "index/qg.hpp"
+#include "io/codebook_file.hpp"
+#include "io/graph_file.hpp"
+#include "io/vector_file.hpp"
 #include "multigpu/gpumerge.cuh"
 #include "multigpu/shards.hpp"
-#include "out_of_core/cache_rank.hpp"
-#include "quant/codebook.hpp"
+#include "preprocessing/cache_rank/build_rank.hpp"
+#include "preprocessing/codebook/codebook.hpp"
 
 namespace fastgann {
 namespace {

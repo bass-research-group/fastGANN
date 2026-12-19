@@ -11,7 +11,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "files/mapped_file.hpp"
+#include "io/mapped_file.hpp"
 
 /** @brief A DiskANN in-memory graph file mapped read-only, with every row checked. */
 class DiskannGraph {

@@ -33,8 +33,8 @@ struct ThetaPlan {
 struct ThetaSearch {
     const void* kernel;
     int raw_dim;
-    int code_dim;      // dimension expander_bytes counts code bits over
-    int query_dim;     // RaBitQ int8 query dimension (node_paddim), 0 for TurboQuant; past one four-warp packing pass
+    int code_dim;      // dimension expander_bytes counts code bits over, the subspaces of PQ
+    int query_dim;     // RaBitQ int8 query dimension (node_paddim), 0 for the others; past one four-warp packing pass
                        // (2048) the launch keeps eight warps
     double row_bytes;  // bytes of one raw-vector row
     int beam_size;
@@ -83,7 +83,7 @@ static uint32_t open_dynamic_shared(const void* kernel, const cudaDeviceProp& pr
  * kernel's limit from open_dynamic_shared.
  */
 static ThetaPlan theta_plan(const void* kernel, uint32_t max_dynamic, int threads, int dim, int beam, int degree,
-                           int bits, QuantType quant, int theta, bool long_lists) {
+                           int bits, QuantType quant, int code_dim, int theta, bool long_lists) {
     ThetaPlan plan{theta, 0, 0, 0};
     plan.width = threads;
     if (theta < PHASE1_THETA || theta > THETA_MAX) return plan;
@@ -93,7 +93,7 @@ static ThetaPlan theta_plan(const void* kernel, uint32_t max_dynamic, int thread
     // visited hash: twice the padded beam rounded up to a power of two, at least 2^10 slots, 2^11 above 32 keys
     const int floor_bitln = keys <= 32 ? 10 : 11;
     plan.bit_len = std::max(floor_bitln, __builtin_ctz(round_up_power2_u32(2 * padded_beam)));
-    plan.bytes = calculate_shared_mem_size(dim, beam, degree, plan.bit_len, bits, quant, theta, long_lists);
+    plan.bytes = calculate_shared_mem_size(dim, beam, degree, plan.bit_len, bits, quant, code_dim, theta, long_lists);
     if (plan.bytes > max_dynamic) return plan;
     CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&plan.ctas_per_sm, kernel, threads, plan.bytes));
     return plan;
@@ -127,9 +127,18 @@ static ThetaPlan plan_launch(const ThetaSearch& search, int device, const cudaDe
     const int sms = prop.multiProcessorCount;
     const int padded = static_cast<int>(effective_sort_beam_size(static_cast<uint32_t>(search.beam_size)));
     const uint32_t max_dynamic = open_dynamic_shared(search.kernel, prop);
+    if (search.family == QUANT_PQ) {
+        const size_t table = pq_table_bytes(search.code_bits, search.code_dim);
+        const size_t query = size_t(search.code_dim) * pq_width(search.raw_dim, search.code_dim) * sizeof(float);
+        if (table + query > max_dynamic) {
+            throw std::runtime_error("The PQ table (" + std::to_string(table) + " bytes) and query (" +
+                                     std::to_string(query) + " bytes) exceed the " + std::to_string(max_dynamic) +
+                                     " bytes of shared memory a block gets on this GPU: use fewer subspaces");
+        }
+    }
     auto sized = [&](int theta, int width) {
         return theta_plan(search.kernel, max_dynamic, width, search.raw_dim, search.beam_size, search.degree,
-                          search.code_bits, search.family, theta, search.long_lists);
+                          search.code_bits, search.family, search.code_dim, theta, search.long_lists);
     };
     constexpr bool has_narrow_width = NARROW_WIDTH < BLOCK_WIDTH;
     auto fits_narrow = [&](int theta) {

@@ -34,6 +34,7 @@ void QuantizedPrunedBeamSearch(const SearchArgs args, const GraphView graph, con
     size_t padded_dim = CODEDIM;
     if constexpr (CODEDIM == 0) {
         if constexpr (QUANT == QUANT_RBQ) padded_dim = static_cast<size_t>(node_paddim(args.dim, CODEBITS));
+        else if constexpr (QUANT == QUANT_PQ) padded_dim = static_cast<size_t>(code.subspaces);
         else padded_dim = 1ULL << static_cast<size_t>(ceilf(log2f(args.dim)));
     }
     const int rowdim = pad4(args.dim);
@@ -61,8 +62,8 @@ void QuantizedPrunedBeamSearch(const SearchArgs args, const GraphView graph, con
     // [3] pack the RaBitQ query before initializing the search buffers that held the rotation
     if constexpr (QUANT == QUANT_RBQ) {
         __syncthreads();
-        node_prepare_lut_gpu<CODEBITS>(query, state.qf, code.signs, code.center, args.dim, static_cast<int>(padded_dim),
-                                       args.use_ip, buf.nodequery);
+        prepare_query_rbq<CODEBITS>(query, state.qf, code.signs, code.center, args.dim, static_cast<int>(padded_dim),
+                                    args.use_ip, buf.nodequery);
     }
     hashtable_init(buf.hash, args.bitlen);
     fill_empty(buf.beam, buf.beamdist, 0, layout.beam);
@@ -82,10 +83,14 @@ void QuantizedPrunedBeamSearch(const SearchArgs args, const GraphView graph, con
         }
     }
 
-    // [5] prepare the MSE-only TurboQuant query
+    // [5] prepare the MSE-only TurboQuant or PQ query
     if constexpr (QUANT == QUANT_TBM) {
-        node_mse_prepare<CODEBITS>(query, state.qf, code.signs, code.levels, code.center, args.dim,
-                                  static_cast<int>(padded_dim));
+        prepare_query_tbm<CODEBITS>(query, state.qf, code.signs, code.levels, code.center, args.dim,
+                                    static_cast<int>(padded_dim), args.use_ip);
+    } else if constexpr (QUANT == QUANT_PQ) {
+        const float* pq_query = args.opq_queries != nullptr ? args.opq_queries + query_id * pad4(args.dim) : query;
+        prepare_query_pq<CODEBITS>(pq_query, state.qf, code.signs, code.levels, code.center, args.dim,
+                                   static_cast<int>(padded_dim), args.use_ip);
     }
     __syncthreads();
 

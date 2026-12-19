@@ -16,8 +16,7 @@ fastGANN is an ultra-fast approximate nearest neighbor search (ANNS) system on G
 - **Ultra-fast search.** fastGANN is 6.5× faster than cuVS/CAGRA at 95% recall@100 across various million-scale datasets (SIFT, DEEP, GIST, etc.) on an L40S GPU.
 - **Billion-scale beyond GPU memory.** fastGANN supports out-of-core and multi-GPU search, and achieves >1M QPS search throughput at 95% recall@100 for billion-scale SIFT1B and DEEP1B datasets using four H200 GPUs.
 - **No per-dataset tuning.** fastGANN adjusts its runtime parameters (pruning aggressiveness and speculation width) during each search, reaching near-static-optimal performance without manual tuning.
-- **Various graph and quantizer support.** – Build graphs with SymphonyQG, DiskANN, or CAGRA, or import existing graphs and pair them with RaBitQ or TurboQuant for GPU-accelerated search.
-- **The whole pipeline in one library.** Graph, codebook and cache-rank construction alongside search, with C++ and Python APIs.
+- **Various graph and quantizer support.** Build graphs with SymphonyQG, DiskANN, or CAGRA, or import existing graphs and pair them with RaBitQ, TurboQuant, PQ or OPQ for GPU-accelerated search.
 
 ## 🚧 Ongoing features
 
@@ -51,11 +50,16 @@ For Python, install the package from the repository root.
 pip install .
 ```
 
-The first build compiles the kernels for the detected GPU and takes about 10 minutes.
+The first build compiles the kernels for the detected GPU and takes about 25-30 minutes.
+
+Some parts need extra libraries. Without them, everything else still builds and works.
+
+- **OPQ codebooks** need LAPACK and BLAS, such as `libopenblas-dev` on Ubuntu. CMake finds them on its own. Without them, you can't build OPQ codebooks, but you can still search ones built elsewhere. To use Intel MKL instead, add `-DBLA_VENDOR=Intel10_64lp_seq` to CMake, or `-C cmake.define.BLA_VENDOR=Intel10_64lp_seq` to pip.
+- **DiskANN graphs** need the Boost headers, and **CAGRA graphs** need `-DFASTGANN_CAGRA=ON`. See the [graph guide](third_party/GRAPHS.md).
 
 ### Run the SIFT1M example
 
-Start from the repository root, download the dataset.
+From the repository root, download the dataset.
 
 ```bash
 cd examples
@@ -76,10 +80,10 @@ python3 python/build.py
 python3 python/search.py
 ```
 
-Collect the QPS and plot them into the recall-QPS curve.
+Optionally, plot recall against QPS and save the curve to `sift/sift.png`.
 
-```
-python3 plot.py             # optional: the recall–QPS curve, sift/sift.png
+```bash
+python3 plot.py
 ```
 
 ## 🧭 The pipeline
@@ -87,7 +91,7 @@ python3 plot.py             # optional: the recall–QPS curve, sift/sift.png
 | Stage | What it does | API | Output |
 |---|---|---|---|
 | Graph | Builds a fixed-degree graph for L2 search with SymphonyQG's or DiskANN's builder on the CPU or cuVS's CAGRA on the GPU, or converts a DiskANN or CAGRA graph you already have ([guide](third_party/GRAPHS.md)) | `build_graph(vectors, path, builder, params)`, `convert_graph(input, path, format)` | `.graph` |
-| Codebook | Quantizes the base vectors into RaBitQ or TurboQuant codes | `build_codebook(vectors, path, params)` | `.codebook` |
+| Codebook | Quantizes the base vectors into RaBitQ, TurboQuant, PQ or OPQ codes | `build_codebook(vectors, path, params)` | `.codebook` |
 | Cache rank | Orders the nodes an out-of-core GPU cache holds first; out-of-core only | `build_cache_rank(vectors, graph, path, params)` | `.hubrank` |
 | Load | Places each shard on its GPU, in memory or out-of-core | `Index::load(shards, params)` | `Index` |
 | Search | Searches a batch of queries for the `k` nearest neighbors per query | `index.search(queries, nq, params, ids, dists)` | IDs and distances |
@@ -116,9 +120,10 @@ The C++ and Python APIs use the same parameter defaults.
 
 | Field | Default | Description |
 |---|---|---|
-| `quantizer` | `RaBitQ` | `RaBitQ` or `TurboQuant` |
-| `bits` | 0 | 0 for auto; else RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6 |
-| `metric` | `L2` | `L2` or `InnerProduct` (RaBitQ only) |
+| `quantizer` | `RaBitQ` | `RaBitQ`, `TurboQuant`, `PQ` or `OPQ` (PQ after a learned rotation). Building `OPQ` needs LAPACK. |
+| `bits` | 0 | 0 for auto; else RaBitQ 1, 2, 4, 6 or 8, TurboQuant 2, 4 or 6. `PQ` and `OPQ` need 4 or 8. |
+| `subspaces` | 0 | `PQ` and `OPQ` need it: a multiple of 32 for 4 bits or 16 for 8 bits, at most the dimension. The search keeps a table of about 2<sup>bits</sup> × `subspaces` bytes in GPU shared memory; a table too large for the GPU fails with a message to use fewer subspaces. |
+| `metric` | `L2` | `L2` or `InnerProduct` |
 
 `CacheRankParams` (`build_cache_rank`, and `LoadParams::cache.rank`)
 

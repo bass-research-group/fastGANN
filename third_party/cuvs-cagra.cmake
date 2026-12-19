@@ -1,7 +1,8 @@
 # CAGRA's graph builder, from the submodule third_party/cuvs (Apache-2.0): nearest-neighbor descent, then CAGRA's pruning.
-# Compiles the two cuVS sources those need with src/graph/cagra_builder.cu, not the cuVS library. cuVS's own CMake files
-# download what they build on, at the versions cuVS pins: RAFT, RMM, CCCL and their loggers. fastGANN's CMakeLists.txt
-# copies this file to the build folder as a CMakeLists.txt of its own, so cuVS's CMake settings stay out of fastGANN's.
+# Compiles the two cuVS sources those need with src/preprocessing/graph/cagra_builder.cu, not the cuVS library. cuVS's
+# own CMake files download what they build on, at the versions cuVS pins: RAFT, RMM, CCCL and their loggers. fastGANN's
+# CMakeLists.txt copies this file to the build folder as a CMakeLists.txt of its own, so cuVS's CMake settings stay out
+# of fastGANN's.
 cmake_minimum_required(VERSION 4.0)
 
 set(_fastgann ${PROJECT_SOURCE_DIR})
@@ -45,7 +46,7 @@ if(_unset_shared)
     unset(BUILD_SHARED_LIBS CACHE)
 endif()
 
-add_library(fastgann_cagra STATIC ${_fastgann}/src/graph/cagra_builder.cu
+add_library(fastgann_cagra STATIC ${_fastgann}/src/preprocessing/graph/cagra_builder.cu
                                   ${_cuvs}/cpp/src/neighbors/detail/cagra/graph_shared.cu
                                   ${_cuvs}/cpp/src/neighbors/nn_descent_index.cpp ${_cuvs}/cpp/src/core/omp_wrapper.cpp)
 target_include_directories(fastgann_cagra PRIVATE ${_fastgann}/include ${_fastgann}/src)

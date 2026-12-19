@@ -57,7 +57,7 @@ static __device__ __forceinline__ int chunk_dot(const uint4 *unit, uint32_t qadd
 
 /**
  * @brief acc plus the integer dot of one 16-byte MSE-only TurboQuant chunk (CODEBITS 2 or 4) with the int8 query words
- * of node_mse_prepare at qaddr, each code standing for 255 times its normalized level; table is QueryFactors::levels.
+ * of prepare_query_tbm at qaddr, each code standing for 255 times its normalized level; table is QueryFactors::levels.
  *
  * 2 bits: the code and its high bit, weighted by table[0] and table[1], exact for symmetric levels. 4 bits: two
  * byte_perm lookups of the 16-entry byte table, a third picking by the code's top bit.
@@ -111,7 +111,32 @@ static __device__ __forceinline__ uint32_t lut_byte(uint32_t addr) {
 }
 
 /**
- * @brief acc plus the integer dot of one 48-byte 6-bit unit with its 16 int8 query words of node_mse_prepare at qaddr,
+ * @brief acc plus the PQ table entries of one 16-byte chunk's codeword indices (low bits first), from the chunk's rows
+ * at the 32-bit shared-memory address taddr of prepare_query_pq's table.
+ */
+template <int CODEBITS>
+static __device__ __forceinline__ int table_sum(const uint4 &chunk, uint32_t taddr, int acc) {
+    constexpr int PER = 32 / CODEBITS;
+    const uint32_t words[4] = {chunk.x, chunk.y, chunk.z, chunk.w};
+#pragma unroll
+    for (int w = 0; w < 4; ++w) {
+#pragma unroll
+        for (int j = 0; j < PER; ++j) {
+            const uint32_t index = (words[w] >> (CODEBITS * j)) & ((1u << CODEBITS) - 1u);
+            acc += static_cast<int>(lut_byte(taddr + index + (static_cast<uint32_t>(w * PER + j) << CODEBITS)));
+        }
+    }
+    return acc;
+}
+
+/** @brief Bytes of prepared query between two consecutive steps of a scan: int8 query words, or PQ table rows. */
+template <int CODEBITS, QuantType QUANT>
+static __device__ constexpr uint32_t step_pitch() {
+    return QUANT == QUANT_PQ ? pq_pitch(CODEBITS) : 4 * query_pitch<CODEBITS>();
+}
+
+/**
+ * @brief acc plus the integer dot of one 48-byte 6-bit unit with its 16 int8 query words of prepare_query_tbm at qaddr,
  * each code standing for its level byte (255 times its normalized level) in the 64-byte shared table at taddr.
  */
 static __device__ __forceinline__ int level_six(const uint4 *unit, uint32_t qaddr, uint32_t taddr, int acc) {
@@ -183,7 +208,7 @@ static __device__ __forceinline__ int group_reduce_sum(int acc, int lane_id, int
 
 /**
  * @brief Estimate one node's distance from its MSE-only TurboQuant code (CODEBITS 2, 4 or 6) with the int8 query of
- * node_mse_prepare, LANES lanes per node; fact is 8-byte aligned. Every lane of the group must call it.
+ * prepare_query_tbm, LANES lanes per node; fact is 8-byte aligned. Every lane of the group must call it.
  * @return the estimate on group lane 0, zero on the other lanes
  */
 template <int CODEBITS, int LANES>
@@ -217,13 +242,13 @@ static __device__ __forceinline__ float node_mse(const uint8_t *code, const floa
 }
 
 /**
- * @brief Estimate one node's distance from its own code, one group of LANES (1 to 32) lanes per node; MSE-only
- * TurboQuant goes to node_mse. Every lane of the group must call it.
+ * @brief Estimate one node's distance from its own RaBitQ or PQ code, one group of LANES (1 to 32) lanes per node;
+ * MSE-only TurboQuant goes to node_mse. Every lane of the group must call it.
  *
  * The code spans padded_dim * CODEBITS / 8 bytes (a 16-byte multiple) at the start of its stride-byte slot in codes.
  *
  * @param facts node 0's factors, fact_stride bytes apart (node_fact)
- * @param padded_dim code dimension, node_paddim (the power-of-two padded dimension for TurboQuant)
+ * @param padded_dim code dimension, node_paddim (the power-of-two padded dimension for TurboQuant, the subspaces of PQ)
  * @return the estimate on group lane 0; other group lanes hold a finite partial value
  */
 template <int CODEBITS, int LANES = 1, QuantType QUANT = QUANT_RBQ>
@@ -248,7 +273,9 @@ static __device__ __forceinline__ float node_estimate(const uint8_t *codes, cons
             uint4 unit[UNIT];
 #pragma unroll
             for (int u = 0; u < UNIT; ++u) unit[u] = node_load<WIDE>(chunks, UNIT * c + u);
-            acc = chunk_dot<CODEBITS>(unit, qaddr + 4 * query_pitch<CODEBITS>() * c, acc);
+            const uint32_t addr = qaddr + step_pitch<CODEBITS, QUANT>() * c;
+            if constexpr (QUANT == QUANT_PQ) acc = table_sum<CODEBITS>(unit[0], addr, acc);
+            else acc = chunk_dot<CODEBITS>(unit, addr, acc);
         }
         return acc;
     };
@@ -267,11 +294,12 @@ static __device__ __forceinline__ float node_estimate(const uint8_t *codes, cons
  * log2(LANES / T) more add the group's other lanes. With K < LANES one shuffle moves each sum to its owner.
  *
  * @tparam LANES lanes per child, a power of two up to 8
- * @tparam QUANT QUANT_RBQ scans through chunk_dot, QUANT_TBM through level_dot (level_six for 6 bits)
+ * @tparam QUANT QUANT_RBQ scans through chunk_dot, QUANT_TBM through level_dot (level_six for 6 bits), QUANT_PQ through
+ * table_sum
  * @tparam CHILDREN lanes that may hold a child, 32 or 16; 16 needs LANES >= 2
  * @tparam TILE children per tile, a power of two; at most 4 so a tile's loads and partials fit in registers
  * @param needmask lanes whose child is estimated
- * @param qaddr shared-window address of the int8 query words of the pass's first step
+ * @param qaddr shared-window address of the int8 query words, or PQ table rows, of the pass's first step
  * @param table QueryFactors::levels, read only for QUANT_TBM; for 6 bits table[0] is the level bytes' address
  */
 template <int CODEBITS, int LANES, QuantType QUANT, int CHILDREN = WARP_SIZE, int TILE = 4>
@@ -297,7 +325,7 @@ static __device__ __forceinline__ int node_pass(const uint8_t *codes, uint32_t s
 #pragma unroll 1
             for (int base = 0; base < count; base += LANES) {
                 const int index = base + sub;
-                const uint32_t addr = qaddr + 4 * query_pitch<CODEBITS>() * index;
+                const uint32_t addr = qaddr + step_pitch<CODEBITS, QUANT>() * index;
 #pragma unroll
                 for (int kb = 0; kb < T; kb += BATCH) {
                     uint4 buf[BATCH][UNIT];
@@ -317,7 +345,8 @@ static __device__ __forceinline__ int node_pass(const uint8_t *codes, uint32_t s
                     for (int b = 0; b < BATCH; ++b) {
                         if (!live[b]) continue;
                         int &acc = part[kb + b];
-                        if constexpr (CODEBITS == 6 && QUANT != QUANT_RBQ) acc = level_six(buf[b], addr, table[0], acc);
+                        if constexpr (QUANT == QUANT_PQ) acc = table_sum<CODEBITS>(buf[b][0], addr, acc);
+                        else if constexpr (CODEBITS == 6 && QUANT != QUANT_RBQ) acc = level_six(buf[b], addr, table[0], acc);
                         else if constexpr (QUANT != QUANT_RBQ) acc = level_dot<CODEBITS>(buf[b][0], addr, table, acc);
                         else acc = chunk_dot<CODEBITS>(buf[b], addr, acc);
                     }
@@ -363,15 +392,15 @@ static __device__ __forceinline__ float node_mse_group(const uint8_t *codes, con
     return node_score(__ldg(reinterpret_cast<const float2 *>(facts)), qf, part);
 }
 
-/** @brief RaBitQ counterpart of node_mse_group, same contract. */
-template <int CODEBITS, int LANES, int CHILDREN = WARP_SIZE>
+/** @brief RaBitQ and PQ counterpart of node_mse_group, same contract. */
+template <int CODEBITS, int LANES, int CHILDREN = WARP_SIZE, QuantType QUANT = QUANT_RBQ>
 static __device__ __forceinline__ float node_group(const uint8_t *codes, const float *facts, uint32_t stride, uint32_t child,
                                                   bool need, const QueryFactors &qf, int padded_dim) {
     const int count = static_cast<int>(quant_bytes(padded_dim, CODEBITS) >> 4) / node_unit<CODEBITS>();
     const uint32_t needmask = __ballot_sync(FULL_MASK, need);
     const uint32_t qaddr = static_cast<uint32_t>(__cvta_generic_to_shared(qf.rotated_query));
     const uint32_t table[4] = {};
-    const int part = node_pass<CODEBITS, LANES, QUANT_RBQ, CHILDREN>(codes, stride, child, needmask, qaddr, table, 0, count);
+    const int part = node_pass<CODEBITS, LANES, QUANT, CHILDREN>(codes, stride, child, needmask, qaddr, table, 0, count);
     if (!need) return FLT_MAX;
     return node_score(__ldg(reinterpret_cast<const float2 *>(facts)), qf, part);
 }
@@ -389,7 +418,7 @@ static __device__ __forceinline__ float node_warp(const uint8_t *codes, const fl
         if constexpr (QUANT == QUANT_TBM)
             return node_mse_group<CODEBITS, LANES, SPREAD>(codes, facts, stride, child, need, qf, padded_dim);
         else
-            return node_group<CODEBITS, LANES, SPREAD>(codes, facts, stride, child, need, qf, padded_dim);
+            return node_group<CODEBITS, LANES, SPREAD, QUANT>(codes, facts, stride, child, need, qf, padded_dim);
     };
     const size_t chunks = (quant_bytes(padded_dim, CODEBITS) >> 4) / node_unit<CODEBITS>();
     if (chunks >= 8) return group.template operator()<8>();

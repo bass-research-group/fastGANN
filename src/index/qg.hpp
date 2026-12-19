@@ -23,9 +23,9 @@
 #include "common/host_memory.hpp"
 #include "common/log.hpp"
 #include "common/types.hpp"
-#include "files/codebook_file.hpp"
-#include "files/vector_file.hpp"
-#include "out_of_core/cache_rank.hpp"
+#include "io/codebook_file.hpp"
+#include "io/vector_file.hpp"
+#include "preprocessing/cache_rank/build_rank.hpp"
 #include "quant/layout.hpp"
 
 class CacheHost;
@@ -45,7 +45,7 @@ public:
     /**
      * @brief Load a codebook (from the codebook builder) and a plain fixed-degree graph; throws on any mismatch.
      *
-     * File formats: the codebook in files/codebook_file.hpp; the graph in files/graph_file.hpp.
+     * File formats: the codebook in io/codebook_file.hpp; the graph in io/graph_file.hpp.
      *
      * @tparam T raw-vector element, float or uint8_t
      * @param base n x dim raw vectors in the codebook's id order
@@ -111,39 +111,48 @@ private:
         code_bits_ = static_cast<int>(bits);
         uint32_t extra[3] = {0, 0, static_cast<uint32_t>(QUANT_RBQ)};
         fc.read(reinterpret_cast<char*>(extra), head[0] == 4 ? 12 : 8);
-        if (!fc || (extra[2] != static_cast<uint32_t>(QUANT_RBQ) && extra[2] != static_cast<uint32_t>(QUANT_TBM)))
+        if (!fc || extra[2] > static_cast<uint32_t>(QUANT_PQ))
             throw std::runtime_error("Invalid or unsupported node-codebook quantizer: " + node_path);
         quant_type_ = static_cast<QuantType>(extra[2]);
-        const bool turbo = quant_turbo(quant_type_);
-        if (extra[0] != (turbo ? NODE_ROT_HAAR : NODE_ROT_FWHT))
+        const bool turbo = quant_turbo(quant_type_), pq = quant_type_ == QUANT_PQ;
+        opq_ = pq && extra[0] == NODE_ROT_OPQ;
+        if (extra[0] != node_rotation(quant_type_, opq_))
             throw std::runtime_error("Unsupported node-codebook rotation (RaBitQ needs the FWHT): " + node_path);
-        if (!node_valid(quant_type_, code_bits_) || (turbo && head[4] != 0))
-            throw std::runtime_error("Unsupported node-codebook bits or metric: " + node_path);
+        if (!node_valid(quant_type_, code_bits_))
+            throw std::runtime_error("Unsupported node-codebook bits: " + node_path);
+        if (pq && (extra[1] > dim || !pq_shape_valid(static_cast<int>(dim), static_cast<int>(extra[1]), code_bits_)))
+            throw std::runtime_error("Unsupported node-codebook subspaces: " + node_path);
         padded_dim_ = turbo ? size_t(1) << static_cast<size_t>(std::ceil(std::log2(dim)))
+                    : pq    ? extra[1]
                             : static_cast<size_t>(node_paddim(static_cast<int>(dim), code_bits_));
         const size_t cdim = padded_dim_;
         if (extra[1] != cdim) throw std::runtime_error("Node-codebook code dimension mismatch: " + node_path);
         const size_t jwords = static_cast<size_t>(node_words(static_cast<int>(cdim), code_bits_));
         nodefactn_ = static_cast<uint32_t>(node_factors());
-        const uint64_t rbytes = (turbo ? uint64_t(cdim) * dim : cdim) * 4;
-        const size_t centers = turbo ? dim : cdim;
-        num_levels_ = turbo ? size_t(1) << code_bits_ : 0;
+        const uint64_t rbytes = (turbo ? uint64_t(cdim) * dim
+                                 : pq  ? pq_words_size(static_cast<int>(dim), static_cast<int>(cdim), code_bits_) +
+                                             (opq_ ? uint64_t(dim) * dim : 0)
+                                       : cdim) * 4;
+        const size_t centers = turbo || pq ? dim : cdim;
+        num_levels_ = turbo ? size_t(1) << code_bits_ : pq ? cdim : 0;
         const uint64_t heads = 36 + (head[0] == 4 ? 12 : 8);
         if (cbytes != heads + rbytes + uint64_t(centers) * 4 + uint64_t(num_levels_) * 4 +
                           uint64_t(n) * (jwords + nodefactn_) * 4)
             throw std::runtime_error("Node-codebook size mismatch: " + node_path);
         rotation_.resize(rbytes / 4);
-        center_.assign(turbo ? dim : padded_dim_, 0.0f);
+        center_.assign(centers, 0.0f);
         fc.read(reinterpret_cast<char*>(rotation_.data()), rbytes);
         fc.read(reinterpret_cast<char*>(center_.data()), centers * 4);
         for (size_t i = 0; i < rotation_.size(); ++i)
             if (!std::isfinite(rotation_[i])) throw std::runtime_error("Nonfinite node rotation");
         for (size_t j = 0; j < centers; ++j)
             if (!std::isfinite(center_[j])) throw std::runtime_error("Nonfinite node centroid");
-        if (turbo) {
-            level_ptr_ = static_cast<float*>(aligned_alloc(64, (num_levels_ * 4 + 63) & ~size_t(63)));
-            if (!level_ptr_) throw std::bad_alloc();
-            fc.read(reinterpret_cast<char*>(level_ptr_), num_levels_ * 4);
+        if (num_levels_ > 0) {
+            levels_.resize(num_levels_);
+            fc.read(reinterpret_cast<char*>(levels_.data()), num_levels_ * 4);
+            for (size_t i = 0; pq && i < num_levels_; ++i)
+                if (!std::isfinite(levels_[i]) || levels_[i] < 0.0f)
+                    throw std::runtime_error("Nonfinite or negative PQ span: " + node_path);
         }
 
         // [2] graph header
@@ -181,23 +190,21 @@ private:
         }
         if (!fc) throw std::runtime_error("Truncated node codebook: " + node_path);
         if (!fg) throw std::runtime_error("Truncated node graph");
-        data_ = rows.release();
-        log_info("Loaded index: %s %d-bit, %zu nodes, dim %zu, degree %d, %s rows\n", quant_name(quant_type_), code_bits_, n,
-                dim, degree, byte_ ? "uint8" : "fp32");
+        data_ = std::move(rows);
+        log_info("Loaded index: %s %d-bit, %zu nodes, dim %zu, degree %d, %s rows\n", opq_ ? "opq" : quant_name(quant_type_),
+                code_bits_, n, dim, degree, byte_ ? "uint8" : "fp32");
     }
 
 public:
-    /** @brief Return the global centroid of the codes: rotated, cdim floats (RaBitQ); raw, dim floats (TurboQuant). */
+    /** @brief Return the global centroid of the codes: rotated, cdim floats (RaBitQ); raw, dim floats (TurboQuant, PQ). */
     inline const float* get_center() const { return center_.data(); }
 
     ~QuantizationGraph() {
         gpu_release();
-        free(data_);
-        free(level_ptr_);
     }
 
     /** @brief Return the node rows. */
-    inline const float* get_data_ptr() const { return data_; }
+    inline const float* get_data_ptr() const { return data_.get(); }
     inline size_t get_data_bytes() const { return num_nodes_ * row_offset_ * sizeof(float); }
     /** @brief Return the byte size of the rotation. */
     inline size_t get_signs_bytes() const { return rotation_.size() * sizeof(float); }
@@ -241,7 +248,11 @@ public:
             std::memcpy(records.data() + k * rbytes + cbytes, nodefacts_.data() + nodefactn_ * i, nodefactn_ * 4);
         }
     }
-    /** @brief Return the byte size of the levels, 0 when absent. */
+    /** @brief Return OPQ's rotation R within the uploaded codewords, nullptr for the other codebooks. */
+    inline const float* get_opq_rotation(const float* d_words) const {
+        return opq_ ? d_words + pq_words_size(static_cast<int>(dim_), static_cast<int>(padded_dim_), code_bits_) : nullptr;
+    }
+    /** @brief Return the byte size of the TurboQuant levels or PQ spans, 0 when absent. */
     inline size_t get_level_bytes() const { return num_levels_ * sizeof(float); }
     inline MetricType get_metric() const { return metric_; }
     inline QuantType get_quant() const { return quant_type_; }
@@ -322,7 +333,7 @@ private:
         return slot;
     }
 
-    // shape; bitcode_words_ counts 32-bit code words per node
+    // shape; padded_dim_ is the code dimension, PQ's subspaces; bitcode_words_ counts 32-bit code words per node
     size_t num_nodes_;
     size_t dim_, padded_dim_;
     int degree_;
@@ -332,16 +343,17 @@ private:
     // row offsets, in floats
     size_t neighbor_offset_;
     size_t row_offset_;
-    float* data_ = nullptr;
-    float* level_ptr_ = nullptr;
+    std::unique_ptr<float, decltype(&free)> data_{nullptr, &free};  // node rows, from huge_rows
+    std::vector<float> levels_;  // TurboQuant levels or PQ spans
     size_t num_levels_ = 0;
     QuantType quant_type_ = QUANT_RBQ;
     int code_bits_ = 1;
     MetricType metric_ = METRIC_L2;
     bool byte_ = false;
     // codes: rotation, centroid (get_center), codes in nodestride_ slots, nodefactn_ factors per node
-    std::vector<float> rotation_;
+    std::vector<float> rotation_;  // RaBitQ signs, TurboQuant Haar rows, or PQ codewords (then OPQ's R)
     std::vector<float> center_;
+    bool opq_ = false;             // a PQ codebook with OPQ's learned rotation
     std::vector<uint8_t> nodecodes_;
     std::vector<float> nodefacts_;
     uint32_t nodestride_ = 0;
@@ -380,7 +392,7 @@ inline void QuantizationGraph::gpu_upload() {
     // [2] Raw rows for cached search stay in host memory.
     if (resident_rows) {
         CUDA_CHECK(cudaMalloc((void**)&d_data_, get_data_bytes()));
-        CUDA_CHECK(cudaMemcpy(d_data_, data_, get_data_bytes(), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d_data_, data_.get(), get_data_bytes(), cudaMemcpyHostToDevice));
     }
     CUDA_CHECK(cudaMalloc((void**)&d_signs_, get_signs_bytes()));
     CUDA_CHECK(cudaMemcpy(d_signs_, rotation_.data(), get_signs_bytes(), cudaMemcpyHostToDevice));
@@ -388,7 +400,7 @@ inline void QuantizationGraph::gpu_upload() {
     CUDA_CHECK(cudaMemcpy(d_center_, center_.data(), get_center_bytes(), cudaMemcpyHostToDevice));
     if (get_level_bytes() > 0) {
         CUDA_CHECK(cudaMalloc((void**)&d_level_, get_level_bytes()));
-        CUDA_CHECK(cudaMemcpy(d_level_, level_ptr_, get_level_bytes(), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d_level_, levels_.data(), get_level_bytes(), cudaMemcpyHostToDevice));
     }
 
     // [3] codes, packed (node_pack; d_facts_ stays null, the factors ride in d_codes_) or split. Packed records go up

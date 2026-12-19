@@ -16,16 +16,16 @@
 
 #include "common/log.hpp"
 #include "common/types.hpp"
-#include "files/cagra_file.hpp"
-#include "files/diskann_file.hpp"
-#include "files/graph_file.hpp"
-#include "files/output_file.hpp"
-#include "files/rank_file.hpp"
-#include "files/vector_file.hpp"
-#include "graph/builders.hpp"
 #include "index/entry.hpp"
-#include "out_of_core/cache_rank.hpp"
-#include "quant/codebook.hpp"
+#include "io/graph_file.hpp"
+#include "io/output_file.hpp"
+#include "io/rank_file.hpp"
+#include "io/vector_file.hpp"
+#include "preprocessing/cache_rank/build_rank.hpp"
+#include "preprocessing/codebook/codebook.hpp"
+#include "preprocessing/graph/builders.hpp"
+#include "preprocessing/graph/cagra_file.hpp"
+#include "preprocessing/graph/diskann_file.hpp"
 
 namespace fastgann {
 

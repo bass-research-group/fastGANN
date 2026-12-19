@@ -4,7 +4,7 @@ An out-of-core `Index::load` fills each GPU's cache with the nodes its cache ran
 that node's raw vector and adjacency list, and a miss is read from mapped host memory. The rank is built in memory at
 load when a shard has no saved rank, or saved ahead of time as a `.hubrank` file.
 
-## Methods (`CacheRankParams::method`, built in `src/out_of_core/cache_rank.hpp`)
+## Methods (`CacheRankParams::method`, built in `src/preprocessing/cache_rank/build_rank.hpp`)
 
 - **`HopDegreePath`** (default). Nodes reachable from the entry point come first. Among them, nodes within `hops` (4)
   of the entry, then nodes with in-degree at least `in_degree` (0 means twice the graph degree), then by the count of
@@ -31,7 +31,7 @@ graph.
 A search reads only the prefix the cache needs and rejects a rank whose method differs from the load's, or whose node
 count, degree, graph file size or trailer (the rule and, for hop-degree-path, the entry) differ.
 
-## `.hubrank` format, version 2, little-endian (`src/files/rank_file.hpp`)
+## `.hubrank` format, version 2, little-endian (`src/io/rank_file.hpp`)
 
 | Offset | Bytes | Field |
 |---|---|---|

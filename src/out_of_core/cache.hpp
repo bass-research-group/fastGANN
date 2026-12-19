@@ -10,7 +10,7 @@
 #include <vector>
 
 #include "common/cuda_check.hpp"
-#include "files/rank_file.hpp"
+#include "io/rank_file.hpp"
 #include "out_of_core/cache.cuh"
 
 /** @brief GPU headroom for a cache sized to fill the device. */

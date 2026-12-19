@@ -15,13 +15,14 @@
 #include "common/log.hpp"
 #include "common/timing.hpp"
 #include "common/types.hpp"
-#include "files/rank_file.hpp"
 #include "index/entry.hpp"
 #include "index/qg.hpp"
+#include "io/rank_file.hpp"
 #include "out_of_core/cache.hpp"
-#include "out_of_core/cache_rank.hpp"
 #include "planner/theta.cuh"
+#include "preprocessing/cache_rank/build_rank.hpp"
 #include "quant/layout.hpp"
+#include "quant/opq_rotate.cuh"
 #include "search/kernel_selection.cuh"
 
 INDEX_T QuantizationGraph::compute_entry() {
@@ -116,13 +117,15 @@ void QuantizationGraph::gpu_search(
     // [3] per-call buffers; query rows are padded to a multiple of 4 floats, read as float4 in place
     const size_t query_row = pad4(static_cast<int>(dim_));
     const size_t query_bytes = static_cast<size_t>(nq) * query_row * sizeof(float);
+    const float* rotation = get_opq_rotation(d_signs_);  // OPQ: the queries are rotated into a second buffer
+    const size_t opq_bytes = rotation != nullptr ? query_bytes : 0;
     const size_t results_bytes = static_cast<size_t>(nq) * K * sizeof(INDEX_T);
     const size_t result_dists_bytes = static_cast<size_t>(nq) * K * sizeof(float);
     const size_t iters_bytes = static_cast<size_t>(nq) * sizeof(uint32_t);
     size_t free_bytes = 0, total_bytes = 0;
     CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
     if (!cached) {
-        const size_t required_bytes = query_bytes + results_bytes + result_dists_bytes + iters_bytes;
+        const size_t required_bytes = query_bytes + opq_bytes + results_bytes + result_dists_bytes + iters_bytes;
         log_debug("GPU memory: free=%.2f GiB, total=%.2f GiB, required=%.2f GiB (queries and results; the index is resident)\n",
                free_bytes / 1073741824.0, total_bytes / 1073741824.0, required_bytes / 1073741824.0);
         if (required_bytes > free_bytes) throw std::runtime_error("Search buffers exceed currently available GPU memory");
@@ -178,7 +181,7 @@ void QuantizationGraph::gpu_search(
     CacheHost* const pool = cached ? cachepool_.get() : nullptr;
     if (pool) {
         // a later call's buffers come from what the cache left free: CACHE_SPARE with a cache filling the device
-        const size_t call_bytes = query_bytes + results_bytes + result_dists_bytes + iters_bytes +
+        const size_t call_bytes = query_bytes + opq_bytes + results_bytes + result_dists_bytes + iters_bytes +
                                   static_cast<size_t>(nq) * sizeof(CacheCounters);
         CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
         if (call_bytes > free_bytes) {
@@ -204,6 +207,8 @@ void QuantizationGraph::gpu_search(
     const DeviceArray<INDEX_T> d_results = device_array<INDEX_T>(results_bytes, "cudaMalloc result ids");
     const DeviceArray<float> d_result_dists = device_array<float>(result_dists_bytes, "cudaMalloc result distances");
     const DeviceArray<uint32_t> d_iters = device_array<uint32_t>(iters_bytes, "cudaMalloc iterations");
+    const DeviceArray<float> d_opq_queries = device_array<float>(opq_bytes, "cudaMalloc rotated queries");
+    if (opq_bytes > 0) CUDA_CHECK(cudaMemset(d_opq_queries.get(), 0, opq_bytes));
     CUDA_CHECK(cudaDeviceSynchronize());
 
     // [5] plan theta, block width and the visited hash
@@ -243,6 +248,7 @@ void QuantizationGraph::gpu_search(
     const CacheView cache = pool ? pool->view() : CacheView{};
     SearchArgs args{};
     args.queries = d_queries.get();
+    args.opq_queries = d_opq_queries.get();
     args.ids = d_results.get();
     args.dists = d_result_dists.get();
     args.iters = d_iters.get();
@@ -271,7 +277,15 @@ void QuantizationGraph::gpu_search(
     code.signs = d_signs_;
     code.levels = d_level_;
     code.center = d_center_;
-    const auto launch = [&]() { kernel<<<nq, width, shm_size>>>(args, graph, code, cache); };
+    code.subspaces = static_cast<int>(padded_dim_);
+    // OPQ's batched query rotation runs in the timed launch, before the search on the same stream
+    const auto launch = [&]() {
+        if (rotation != nullptr) {
+            opq_rotate_queries<<<opq_rotate_grid(nq, args.dim), opq_rotate_block()>>>(
+                d_queries.get(), rotation, d_opq_queries.get(), nq, args.dim, static_cast<int>(query_row));
+        }
+        kernel<<<nq, width, shm_size>>>(args, graph, code, cache);
+    };
     elapsed[TIMER_SEARCH] = timed_search(launch, warmup, repeat);
     if (pool) {
         cache_stats = pool->stats(nq);

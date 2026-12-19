@@ -7,15 +7,15 @@
 /** @brief Per-query state of the estimate, filled by query preparation and read by every scan. */
 struct QueryFactors {
     float *rotated_query;            // padded_dim-float rotation in preparation, then the int8 query
-    uint8_t *lut;                    // MSE-only TurboQuant codes: the packed int8 query area in shared memory
-    float node_add;                  // query additive term, ||q_r - c_r||^2 or -<q_r, c_r> - 1
-    float node_sum;                  // centered-code offset, -(2^bits - 1) / 2 * sum(q_r)
-    float node_scale;                // step of the int8 query, max |q_r| / 127, times its dot's weight
+    uint8_t *lut;                    // MSE-only TurboQuant: the packed int8 query area in shared memory; PQ: the table
+    float node_add;                  // query additive term for the selected metric and quantizer
+    float node_sum;                  // centered-code offset, -(2^bits - 1) / 2 * sum(q_r); PQ: sum of the rows' minima
+    float node_scale;                // step of the int8 query, max |q_r| / 127, times its dot's weight; PQ: table step
     uint32_t levels[4];              // MSE-only TurboQuant: levels of level_dot, 255 * normalized level
 };
 
 /**
- * @brief Packed query words a thread holds in one pass of node_prepare_lut_gpu; a pass packs NODE_PACK_WORDS *
+ * @brief Packed query words a thread holds in one pass of prepare_query_rbq; a pass packs NODE_PACK_WORDS *
  * blockDim.x words (16 * blockDim.x dimensions), and a longer query takes several.
  */
 static constexpr int NODE_PACK_WORDS = 4;
@@ -89,7 +89,7 @@ static __host__ __device__ constexpr int query_pitch() {
 }
 
 /**
- * @brief 32-bit words of the int8 query node_prepare_lut_gpu packs, up to the end of the last chunk: chunk c's words
+ * @brief 32-bit words of the int8 query prepare_query_rbq packs, up to the end of the last chunk: chunk c's words
  * start at word c * query_pitch. padded_dim is node_paddim.
  */
 static __host__ __device__ constexpr int node_query_words(int bits, int padded_dim) {
@@ -106,7 +106,7 @@ static __host__ __device__ constexpr int node_unit() {
 
 /**
  * @brief The int8 query of a query longer than one pass (over NODE_PACK_WORDS * blockDim.x words), for
- * node_prepare_lut_gpu: it packs at the start of the rotation buffer, pass by pass (word i lands at most 1.5 i words
+ * prepare_query_rbq: it packs at the start of the rotation buffer, pass by pass (word i lands at most 1.5 i words
  * in and reads dims from 4 i - 21 on, so a pass writes below every float a later pass reads), then moves to out from
  * the top down (each pass's target starts at or above its source, so it overwrites only words already moved). Not
  * inlined: the search kernels run under a register cap, and these loops inlined there make them spill (sm_90).
@@ -179,9 +179,9 @@ static __device__ __noinline__ void node_pack_query_passes(QueryFactors &scratch
  *            it may overlap the rotation buffer when it starts at or above it
  */
 template <int CODEBITS>
-static __device__ inline void node_prepare_lut_gpu(const float *query_raw, QueryFactors &scratch, const float *rotation,
-                                                   const float *center, int dim, int padded_dim, bool use_ip,
-                                                   int32_t *out = nullptr) {
+static __device__ inline void prepare_query_rbq(const float *query_raw, QueryFactors &scratch, const float *rotation,
+                                                const float *center, int dim, int padded_dim, bool use_ip,
+                                                int32_t *out = nullptr) {
     const int tid = tidx();
     const int lane_id = tid % WARP_SIZE;
     const int warp_id = tid / WARP_SIZE;
@@ -273,7 +273,7 @@ static __host__ __device__ constexpr int node_mse_words(int padded_dim) {
 }
 
 /**
- * @brief Prepare a query for MSE-only TurboQuant codes (CODEBITS 2, 4 or 6): Haar-rotate it, take ||q - c||^2, and
+ * @brief Prepare a query for MSE-only TurboQuant codes (CODEBITS 2, 4 or 6): Haar-rotate it and
  * pack the rotated query as int8 words in the order the codes' pack_codes layout meets them.
  *
  * On entry qf.rotated_query holds a padded_dim-float transient and qf.lut the int8 area: node_mse_words<CODEBITS>
@@ -287,8 +287,9 @@ static __host__ __device__ constexpr int node_mse_words(int padded_dim) {
  * @param padded_dim a power of two of at least 128
  */
 template <int CODEBITS>
-static __device__ inline void node_mse_prepare(const float *query_raw, QueryFactors &qf, const float *rotation,
-                                              const float *levels, const float *center, int dim, int padded_dim) {
+static __device__ inline void prepare_query_tbm(const float *query_raw, QueryFactors &qf, const float *rotation,
+                                                const float *levels, const float *center, int dim, int padded_dim,
+                                                bool use_ip) {
     constexpr int PL = CODEBITS == 6 ? 1 : 8 / CODEBITS;
     constexpr int GROUP = CODEBITS == 6 ? 1 : 4 / CODEBITS;
     constexpr int SLOTS = CODEBITS == 6 ? 16 : 32 / CODEBITS;
@@ -306,7 +307,7 @@ static __device__ inline void node_mse_prepare(const float *query_raw, QueryFact
     }
     __syncthreads();
 
-    // [2] reduce max |y| and ||q - c||^2 across the block
+    // [2] reduce max |y| and the query term (||q - c||^2 or -<q, c>) across the block
     __shared__ float warp_a[BLOCK_WARPS];
     __shared__ float warp_d[BLOCK_WARPS];
     __shared__ float step;
@@ -314,8 +315,9 @@ static __device__ inline void node_mse_prepare(const float *query_raw, QueryFact
     float dist = 0.0f;
     for (int i = tid; i < padded_dim; i += blockDim.x) amax = fmaxf(amax, fabsf(y[i]));
     for (int i = tid; i < dim; i += blockDim.x) {
-        const float d = query_raw[i] - __ldg(center + i);
-        dist += d * d;
+        const float q = query_raw[i];
+        const float c = __ldg(center + i);
+        dist += use_ip ? -q * c : (q - c) * (q - c);
     }
     amax = warp_reduce_max(amax);
     dist = warp_reduce_sum(dist);
@@ -325,7 +327,7 @@ static __device__ inline void node_mse_prepare(const float *query_raw, QueryFact
     }
     __syncthreads();
 
-    // [3] the int8 step, ||q - c||^2 and the level table: 255 * level, packed bytes for 4 bits, the weights of the code
+    // [3] the int8 step, query term and level table: 255 * level, packed bytes for 4 bits, the weights of the code
     // and its high bit for 2 bits, the level bytes' address for 6 bits
     if (warp_id == 0) {
         amax = (lane_id < block_warps()) ? warp_a[lane_id] : 0.0f;
@@ -392,6 +394,116 @@ static __device__ inline void node_mse_prepare(const float *query_raw, QueryFact
         if (lane_id == 0) {
             qf.node_sum = -0.5f * step * static_cast<float>(sum);
             qf.rotated_query = reinterpret_cast<float *>(qi);
+        }
+    }
+    __syncthreads();
+}
+
+/**
+ * @brief Prepare a query for PQ codes: the table of <y, codeword> for every codeword of every subspace, one byte each,
+ * with y = q - c for L2 and q for inner product. A row stores its products less their minimum in steps of node_scale,
+ * common to all rows: the largest |y_m| * span over the subspaces m, over 255, which bounds every row's range.
+ *
+ * For OPQ the query comes rotated, q' = R q (opq_rotate_queries), and the centroid is the rotated one, so y = q' - c'
+ * (or q'); the raw query still serves the exact distances, as rotation keeps them.
+ *
+ * On entry qf.rotated_query holds a transient of subspaces * pq_width floats and qf.lut the table area of
+ * pq_table_bytes. On exit qf.rotated_query points at the table and node_add, node_sum and node_scale are set. Every
+ * thread of the block calls it; it ends with a barrier.
+ *
+ * @param words codewords, subspaces x pq_width x 2^CODEBITS floats, so the lanes of a row read consecutive ones
+ * @param spans largest distance between two codewords of each subspace
+ * @param center global centroid, dim floats: raw, or rotated for OPQ
+ * @param subspaces a multiple of pq_chunk, so every thread group below takes the same number of rows
+ */
+template <int CODEBITS>
+static __device__ inline void prepare_query_pq(const float *query_raw, QueryFactors &qf, const float *words,
+                                               const float *spans, const float *center, int dim, int subspaces,
+                                               bool use_ip) {
+    constexpr int ROW = 1 << CODEBITS;
+    constexpr int LANES = ROW < WARP_SIZE ? ROW : WARP_SIZE;  // lanes sharing a row
+    constexpr int EACH = ROW / LANES;                         // entries of a row per lane
+    const int tid = tidx();
+    const int lane_id = tid % WARP_SIZE;
+    const int warp_id = tid / WARP_SIZE;
+    const int width = pq_width(dim, subspaces);
+    float *y = qf.rotated_query;
+
+    // [1] y split into its subspaces, the additive term and the largest row bound
+    __shared__ float warp_a[BLOCK_WARPS];
+    __shared__ float warp_b[BLOCK_WARPS];
+    float add = 0.0f;
+    float bound = 0.0f;
+    for (int m = tid; m < subspaces; m += blockDim.x) {
+        const int begin = pq_begin(m, dim, subspaces);
+        const int end = pq_begin(m + 1, dim, subspaces);
+        float sq = 0.0f;
+        for (int d = 0; d < width; ++d) {
+            const bool inside = begin + d < end;
+            const float q = inside ? query_raw[begin + d] : 0.0f;
+            const float c = inside ? __ldg(center + begin + d) : 0.0f;
+            const float v = use_ip ? q : q - c;
+            y[m * width + d] = v;
+            sq += v * v;
+            if (use_ip) add -= q * c;
+        }
+        if (!use_ip) add += sq;
+        bound = fmaxf(bound, sqrtf(sq) * __ldg(spans + m));
+    }
+    add = warp_reduce_sum(add);
+    bound = warp_reduce_max(bound);
+    if (lane_id == 0) {
+        warp_a[warp_id] = add;
+        warp_b[warp_id] = bound;
+    }
+    __syncthreads();
+    if (warp_id == 0) {
+        add = warp_reduce_sum((lane_id < block_warps()) ? warp_a[lane_id] : 0.0f);
+        bound = warp_reduce_max((lane_id < block_warps()) ? warp_b[lane_id] : 0.0f);
+        if (lane_id == 0) {
+            qf.node_add = add;
+            qf.node_scale = bound > 0.0f ? bound / 255.0f : 1.0f;
+        }
+    }
+    __syncthreads();
+
+    // [2] the rows, LANES lanes each: the products, less the row's minimum, in steps
+    const float inv = 1.0f / qf.node_scale;
+    const int groups = static_cast<int>(blockDim.x) / LANES;
+    const int first = tid % LANES;
+    float sum = 0.0f;
+    for (int m = tid / LANES; m < subspaces; m += groups) {
+        const float *row = words + static_cast<size_t>(m) * ROW * width;
+        float v[EACH] = {};
+        for (int d = 0; d < width; ++d) {
+            // a dimension's loads go out together: one at a time, each waits a full cache latency
+            float word[EACH];
+#pragma unroll
+            for (int e = 0; e < EACH; ++e) word[e] = __ldg(row + d * ROW + first + e * LANES);
+            const float yd = y[m * width + d];
+#pragma unroll
+            for (int e = 0; e < EACH; ++e) v[e] += yd * word[e];
+        }
+        float low = v[0];
+#pragma unroll
+        for (int e = 1; e < EACH; ++e) low = fminf(low, v[e]);
+#pragma unroll
+        for (int offset = LANES / 2; offset > 0; offset >>= 1) low = fminf(low, __shfl_xor_sync(FULL_MASK, low, offset));
+        uint8_t *out = qf.lut + m / pq_chunk(CODEBITS) * pq_pitch(CODEBITS) + m % pq_chunk(CODEBITS) * ROW;
+#pragma unroll
+        for (int e = 0; e < EACH; ++e) {
+            out[first + e * LANES] = static_cast<uint8_t>(min(__float2int_rn((v[e] - low) * inv), 255));
+        }
+        if (first == 0) sum += low;
+    }
+    sum = warp_reduce_sum(sum);
+    if (lane_id == 0) warp_a[warp_id] = sum;
+    __syncthreads();
+    if (warp_id == 0) {
+        sum = warp_reduce_sum((lane_id < block_warps()) ? warp_a[lane_id] : 0.0f);
+        if (lane_id == 0) {
+            qf.node_sum = sum;
+            qf.rotated_query = reinterpret_cast<float *>(qf.lut);
         }
     }
     __syncthreads();
