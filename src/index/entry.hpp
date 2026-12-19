@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "common/types.hpp"
-#include "files/vector_file.hpp"
+#include "io/vector_file.hpp"
 
 /**
  * @brief Search entry point of a shard: the node closest in L2 to the data centroid, for every metric (under inner

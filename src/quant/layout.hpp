@@ -117,3 +117,37 @@ QUANT_HD inline constexpr int pq_pitch(int bits) {
 QUANT_HD inline constexpr int pq_table_bytes(int bits, int subspaces) {
     return subspaces / pq_chunk(bits) * pq_pitch(bits);
 }
+
+/*-------------------------------------------- code packing --------------------------------------------*/
+/**
+ * @brief Pack paddim per-dimension codes (each below 2^bits) into quant_bytes(paddim, bits) bytes.
+ *
+ * 1/2/4 bits: each nibble holds quant_group(bits) dimensions, first dimension in the high bits; even groups in the low
+ * nibble, odd groups in the high one. 6 bits (paddim a multiple of 64; RaBitQ and TurboQuant): each 64-dimension unit
+ * takes 48 bytes, low 4-bit planes in the first 32, high 2-bit planes in the last 16, as six_word reads. 1/2/4/8-bit
+ * RaBitQ records keep Jasper's layout, which encode_node_rbq writes.
+ */
+inline void pack_codes(size_t paddim, int bits, const uint8_t* codes, uint8_t* packed) {
+    for (size_t i = 0; i < quant_bytes(paddim, bits); ++i) packed[i] = 0;
+    if (bits == 6) {
+        for (size_t d = 0; d < paddim; ++d) {
+            uint8_t* unit = packed + (d / 64) * 48;
+            const size_t e = d % 64;
+            unit[4 * (e / 8) + e % 4] |= static_cast<uint8_t>((codes[d] & 15) << (4 * ((e / 4) % 2)));
+            unit[32 + 4 * (e / 16) + e % 4] |= static_cast<uint8_t>((codes[d] >> 4) << (2 * ((e / 4) % 4)));
+        }
+        return;
+    }
+
+    const int group = quant_group(bits);
+    const size_t groups = quant_groups(paddim, bits);
+    for (size_t gi = 0; gi < groups; ++gi) {
+        uint8_t nibble = 0;
+        for (int j = 0; j < group; ++j) {
+            const int shift = QUANT_NIBBLE_DIMS - (j + 1) * bits;
+            nibble = static_cast<uint8_t>(nibble | (codes[gi * group + j] << shift));
+        }
+        uint8_t& slot = packed[gi >> 1];
+        slot = static_cast<uint8_t>(slot | ((gi & 1) ? (nibble << 4) : nibble));
+    }
+}

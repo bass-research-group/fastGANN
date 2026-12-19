@@ -1,5 +1,6 @@
 #pragma once
-// Codebook construction (quant/codebook.cpp), shared by build_codebook (api/build.cpp) and Index::load (api/index.cu).
+// Codebook construction (preprocessing/codebook/codebook.cpp), shared by build_codebook (api/build.cpp) and
+// Index::load (api/index.cu).
 
 #include <cstddef>
 #include <vector>

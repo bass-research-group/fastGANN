@@ -3,8 +3,8 @@
 #include <stdexcept>
 #include <vector>
 
-#include "files/graph_file.hpp"
-#include "graph/builders.hpp"
+#include "io/graph_file.hpp"
+#include "preprocessing/graph/builders.hpp"
 #include "symqglib/qg/qg.hpp"
 #include "symqglib/qg/qg_builder.hpp"
 

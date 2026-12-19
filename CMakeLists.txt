@@ -49,11 +49,12 @@ foreach(_lib CUDA::cudart CUDA::curand)
 endforeach()
 
 # ── The library: the C++ API of include/fastgann/fastgann.hpp, implemented in src/: api/ the public functions,
-# index/ one shard's index and GPU search, graph/ the graph builders, quant/ the codebooks, files/ the input files, and
-# the internal headers of each subsystem. Users see include/ only. Its build flags and OpenMP reach every target that
-# links it ──
-add_library(fastgann STATIC src/api/index.cu src/api/build.cpp src/api/files.cpp
-                            src/graph/symphonyqg_builder.cpp src/index/qg.cu src/quant/codebook.cpp src/quant/opq.cpp)
+# index/ one shard's index and GPU search, preprocessing/ the graph, codebook and cache-rank builders, io/ the files
+# preprocessing writes and search reads, and the internal headers of each subsystem. Users see include/ only. Its
+# build flags and OpenMP reach every target that links it ──
+add_library(fastgann STATIC src/api/index.cu src/api/build.cpp src/api/files.cpp src/index/qg.cu
+                            src/preprocessing/graph/symphonyqg_builder.cpp src/preprocessing/codebook/codebook.cpp
+                            src/preprocessing/codebook/opq.cpp)
 target_include_directories(fastgann PUBLIC ${PROJECT_SOURCE_DIR}/include PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_options(fastgann PUBLIC
     $<$<COMPILE_LANGUAGE:CUDA>:-O3 -Xcompiler=-fopenmp>
@@ -131,7 +132,7 @@ foreach(_header _patch IN ZIP_LISTS _symqg_headers _symqg_patches)
     file(REMOVE "${_patched_header}")
 endforeach()
 target_include_directories(fastgann SYSTEM PRIVATE ${CMAKE_BINARY_DIR}/third_party)
-set_source_files_properties(src/graph/symphonyqg_builder.cpp PROPERTIES
+set_source_files_properties(src/preprocessing/graph/symphonyqg_builder.cpp PROPERTIES
     COMPILE_DEFINITIONS EIGEN_DONT_PARALLELIZE
     COMPILE_OPTIONS "-Ofast;-ftree-vectorize")
 
@@ -161,11 +162,11 @@ else()
     target_include_directories(fastgann_diskann SYSTEM PRIVATE ${_diskann_includes})
     target_compile_definitions(fastgann_diskann PRIVATE ${_diskann_definitions})
     target_compile_options(fastgann_diskann PRIVATE -Ofast -march=native -fopenmp -w)
-    set_source_files_properties(src/graph/diskann_builder.cpp PROPERTIES
+    set_source_files_properties(src/preprocessing/graph/diskann_builder.cpp PROPERTIES
         INCLUDE_DIRECTORIES "${_diskann_includes}"
         COMPILE_DEFINITIONS "${_diskann_definitions}"
         COMPILE_OPTIONS "-Ofast;-Wno-all")
-    target_sources(fastgann PRIVATE src/graph/diskann_builder.cpp)
+    target_sources(fastgann PRIVATE src/preprocessing/graph/diskann_builder.cpp)
     target_compile_definitions(fastgann PRIVATE FASTGANN_DISKANN)
     target_link_libraries(fastgann PRIVATE fastgann_diskann)
 endif()

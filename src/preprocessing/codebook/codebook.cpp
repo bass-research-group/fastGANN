@@ -1,7 +1,7 @@
 // Codebook construction: the RaBitQ, TurboQuant, PQ and OPQ encoders over base vectors, the qbit model, and the params check
 // shared by build_codebook (api/build.cpp) and Index::load (api/index.cu).
 
-#include "quant/codebook.hpp"
+#include "preprocessing/codebook/codebook.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -16,13 +16,14 @@
 #include <vector>
 
 #include "common/log.hpp"
-#include "files/codebook_file.hpp"
-#include "files/vector_file.hpp"
-#include "quant/encode.hpp"
+#include "io/codebook_file.hpp"
+#include "io/vector_file.hpp"
+#include "preprocessing/codebook/opq.hpp"
+#include "preprocessing/codebook/pq.hpp"
+#include "preprocessing/codebook/rabitq.hpp"
+#include "preprocessing/codebook/rotation.hpp"
+#include "preprocessing/codebook/turboquant.hpp"
 #include "quant/layout.hpp"
-#include "quant/opq.hpp"
-#include "quant/pq.hpp"
-#include "quant/rotation.hpp"
 
 namespace fastgann {
 namespace {

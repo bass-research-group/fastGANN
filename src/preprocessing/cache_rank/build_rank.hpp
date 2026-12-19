@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-#include "files/rank_file.hpp"
+#include "io/rank_file.hpp"
 #include "fastgann/fastgann.hpp"
 
 namespace cache_rank {

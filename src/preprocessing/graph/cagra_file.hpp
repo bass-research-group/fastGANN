@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "files/mapped_file.hpp"
+#include "io/mapped_file.hpp"
 
 /** @brief A CAGRA graph mapped read-only, with every neighbor id checked. */
 class CagraGraph {

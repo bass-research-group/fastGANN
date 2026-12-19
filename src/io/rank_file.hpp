@@ -1,6 +1,6 @@
 #pragma once
 // The .hubrank file: a ranked node list that seeds the out-of-core cache, versioned and stamped with its source graph,
-// written by the rank builders (out_of_core/cache_rank.hpp) and read by the out-of-core cache. Host-only.
+// written by the rank builders (preprocessing/cache_rank/build_rank.hpp) and read by the out-of-core cache. Host-only.
 //
 // File, little-endian: a 48-byte header of magic "FGHUBRK1", uint32 version 2, uint32 score kind, uint64 node count,
 // uint32 degree, uint32 reserved 0, uint64 entry count and uint64 source graph bytes; then the entries as uint32 node,
@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-#include "files/output_file.hpp"
+#include "io/output_file.hpp"
 
 namespace cache_rank {
 

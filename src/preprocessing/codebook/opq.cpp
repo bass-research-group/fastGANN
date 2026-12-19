@@ -2,7 +2,7 @@
 // vectors with the rotation that best maps the vectors onto their reconstructions: R = U V^T from the SVD of Y^T X
 // (orthogonal Procrustes). Needs LAPACK (dgesvd) and BLAS (sgemm); without them opq_train throws.
 
-#include "quant/opq.hpp"
+#include "preprocessing/codebook/opq.hpp"
 
 #include <algorithm>
 #include <cmath>

@@ -1,11 +1,11 @@
 #pragma once
 // The graph builders behind build_graph, free of the third-party headers each one uses. Every builder checks its
-// degree, builds from the base vectors and writes a graph file (files/graph_file.hpp). Host-only.
+// degree, builds from the base vectors and writes a graph file (io/graph_file.hpp). Host-only.
 
 #include <string>
 
 #include "fastgann/fastgann.hpp"
-#include "files/vector_file.hpp"
+#include "io/vector_file.hpp"
 
 /**
  * @brief Build SymphonyQG's graph on the CPU.

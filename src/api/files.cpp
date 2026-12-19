@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "fastgann/fastgann.hpp"
-#include "files/mapped_file.hpp"
+#include "io/mapped_file.hpp"
 
 namespace fastgann {
 

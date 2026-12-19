@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <vector>
 
-#include "files/vector_file.hpp"
+#include "io/vector_file.hpp"
 
 /** @brief Whether this build can train OPQ rotations: it found LAPACK and BLAS (FASTGANN_LAPACK). */
 bool opq_available();

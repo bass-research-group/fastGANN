@@ -7,8 +7,8 @@
 #include <stdexcept>
 #include <vector>
 
-#include "files/graph_file.hpp"
-#include "graph/builders.hpp"
+#include "io/graph_file.hpp"
+#include "preprocessing/graph/builders.hpp"
 #include "neighbors/detail/cagra/graph_core.cuh"
 #include "neighbors/nn_descent.cuh"
 

@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "files/mapped_file.hpp"
+#include "io/mapped_file.hpp"
 #include "fastgann/fastgann.hpp"
 
 /**

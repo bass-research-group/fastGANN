@@ -23,9 +23,9 @@
 #include "common/host_memory.hpp"
 #include "common/log.hpp"
 #include "common/types.hpp"
-#include "files/codebook_file.hpp"
-#include "files/vector_file.hpp"
-#include "out_of_core/cache_rank.hpp"
+#include "io/codebook_file.hpp"
+#include "io/vector_file.hpp"
+#include "preprocessing/cache_rank/build_rank.hpp"
 #include "quant/layout.hpp"
 
 class CacheHost;
@@ -45,7 +45,7 @@ public:
     /**
      * @brief Load a codebook (from the codebook builder) and a plain fixed-degree graph; throws on any mismatch.
      *
-     * File formats: the codebook in files/codebook_file.hpp; the graph in files/graph_file.hpp.
+     * File formats: the codebook in io/codebook_file.hpp; the graph in io/graph_file.hpp.
      *
      * @tparam T raw-vector element, float or uint8_t
      * @param base n x dim raw vectors in the codebook's id order
