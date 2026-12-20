@@ -27,7 +27,7 @@ How fastGANN compares with other GPU ANNS methods (speedups at 95% recall@100):
 | Jasper | **4.6×** on L40S, 11.0× on H200 | Single GPU, in device memory | Fixed R = 64; block size set by dimension | Own Vamana graph with batch inserts and deletes; fp16 vectors or 4-bit RaBitQ per node |
 | IVF-RaBitQ | **12.8×** on L40S (7.3–25.3×), 23.7× on H200 | Single GPU, in device memory; compression fits DEEP-150M (57.6 GB raw) on a 48 GB L40S | Bits per dimension set by hand (default 8) | IVF index, no graph; extended RaBitQ, no raw-vector rerank |
 | GustANN | **1.7×** at 1B on one H200; **3.2–9.2×** at 100M | Out-of-core on a single GPU (index on SSD, multi-SSD); no inner-product distance | I/O pipeline knobs (B, T, C) set by hand, with presets per I/O backend | DiskANN/Vamana graph (built with R = 128); PQ codes |
-| **fastGANN** | **Fastest** on every dataset and GPU tested | **Multi-GPU and out-of-core:** 1.47M QPS on SIFT1B and 1.62M on DEEP1B with 4×H200, **3.4× over cuVS** | **None per dataset:** pruning ratio ρ and speculation width θ auto-adapt | **Supports any flat graph**, e.g., SymQG, DiskANN (Vamana) and CAGRA graphs; pairs it with **RaBitQ (1, 2 or 4 bits, chosen by dimension), TurboQuant, PQ or OPQ** |
+| **fastGANN** | **Fastest** on every dataset, consistent across 6 GPU models (RTX 2000 Ada to H200) | **Multi-GPU and out-of-core:** 1.47M QPS on SIFT1B and 1.62M on DEEP1B with 4×H200, **3.4× over cuVS** | **None per dataset:** pruning ratio ρ and speculation width θ auto-adapt | **Supports any flat graph**, e.g., SymQG, DiskANN (Vamana) and CAGRA graphs; pairs it with **RaBitQ (1, 2 or 4 bits, chosen by dimension), TurboQuant, PQ or OPQ** |
 
 ## 🚀 Quick start
 
