@@ -18,6 +18,28 @@ fastGANN is an ultra-fast approximate nearest neighbor search (ANNS) system on G
 - **No per-dataset tuning.** fastGANN adjusts its runtime parameters (pruning aggressiveness and speculation width) during each search, reaching near-static-optimal performance without manual tuning.
 - **Various graph and quantizer support.** Build graphs with SymphonyQG, DiskANN, or CAGRA, or import existing graphs and pair them with RaBitQ, TurboQuant, PQ or OPQ for GPU-accelerated search.
 
+How fastGANN compares with other GPU ANNS methods (speedups at 95% recall@100, from the fastGANN paper):
+
+| Method | Search speed (fastGANN's speedup over it) | Scale beyond one GPU | Tuning | Graphs and quantizers |
+|---|---|---|---|---|
+| CAGRA (cuVS) | **6.5×** on L40S, 4.4× on H200 (geomean, 6 datasets of 1M) | Multi-GPU in cuVS (sharded or replicated); no out-of-core. Out of memory on T2I-1B with 4×H200 | Kernel and team size chosen automatically | Own graph (NN-Descent or IVF-PQ kNN graph, then rank-based pruning), degree 64 by default; uncompressed fp32 by default, optional VPQ |
+| PathWeaver | **5.2×** on L40S, 5.5× on H200 | Multi-GPU (shards pipelined across GPUs); no out-of-core. Per-edge codes inflate the index (out of memory on SIFT-100M with one A100) | Fixed defaults (cool-down = 30% of max iterations); best prune ratio and cool-down vary per dataset and need a sweep | CAGRA graph (degree 64) plus a sign vector per edge (1 bit per dimension) |
+| Jasper | **4.6×** on L40S, 11.0× on H200 | Single GPU, in device memory | Fixed R = 64; block size set by dimension | Own Vamana graph with batch inserts and deletes; fp16 vectors or 4-bit RaBitQ per node |
+| IVF-RaBitQ | **12.8×** on L40S (7.3–25.3×), 23.7× on H200 | Single GPU, in device memory; compression fits DEEP-150M (57.6 GB raw) on a 48 GB L40S | Bits per dimension set by hand (default 8) | IVF index, no graph; extended RaBitQ, no raw-vector rerank |
+| GustANN | **1.7×** at 1B on one H200; **3.2–9.2×** at 100M | Out-of-core on a single GPU (index on SSD, multi-SSD); no inner-product distance | I/O pipeline knobs (B, T, C) set by hand, with presets per I/O backend | DiskANN/Vamana graph (built with R = 128); PQ codes |
+| **fastGANN** | **Fastest** on every dataset and GPU tested | **Multi-GPU and out-of-core:** 1.47M QPS on SIFT1B and 1.62M on DEEP1B with 4×H200, **3.4× over cuVS** | **None per dataset:** pruning ratio ρ and speculation width θ auto-adapt | **Supports any flat graph**, e.g., SymQG, DiskANN (Vamana) and CAGRA graphs; pairs it with **RaBitQ (1, 2 or 4 bits, chosen by dimension), TurboQuant, PQ or OPQ** |
+
+## 🚧 Ongoing features
+
+These features are under development right now:
+
+- **Filtered search.** Search only the vectors whose attributes match a filter, including range-filtering and label-filtering search.
+- **Large K.** Return thousands of nearest neighbors per query instead of tens or hundreds, which needs a much wider beam and makes each search more costly.
+- **Out-of-distribution queries.** Search with queries from a different distribution than the indexed vectors, such as text queries over image embeddings.
+- **Fast indexing.** Build graphs faster than existing construction methods, so large datasets are ready to search sooner.
+- **Streaming updates.** Insert and delete vectors in an existing index while it serves queries, without rebuilding it from scratch.
+- **Heterogeneous hardware.** Fast search on CPUs as well as GPUs, so fastGANN runs on whatever hardware is available.
+
 ## 🚀 Quick start
 
 The [SIFT1M walkthrough](examples/README.md) covers the C++ and Python examples from downloading the dataset to plotting recall against QPS.
@@ -156,17 +178,6 @@ add_subdirectory(fastGANN)
 add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE fastgann)
 ```
-
-## 🚧 Experimental features
-
-These features are under development right now:
-
-- **Filtered search.** Search only the vectors whose attributes match a filter, including range-filtering and label-filtering search.
-- **Large K.** Return thousands of nearest neighbors per query instead of tens or hundreds, which needs a much wider beam and makes each search more costly.
-- **Out-of-distribution queries.** Search with queries from a different distribution than the indexed vectors, such as text queries over image embeddings.
-- **Fast indexing.** Build graphs faster than existing construction methods, so large datasets are ready to search sooner.
-- **Streaming updates.** Insert and delete vectors in an existing index while it serves queries, without rebuilding it from scratch.
-- **Heterogeneous hardware.** Fast search on CPUs as well as GPUs, so fastGANN runs on whatever hardware is available.
 
 ## 📖 Citation
 
