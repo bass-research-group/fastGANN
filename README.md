@@ -16,7 +16,7 @@ fastGANN is an ultra-fast approximate nearest neighbor search (ANNS) system on G
 - **Ultra-fast search.** fastGANN is 6.5× faster than cuVS/CAGRA at 95% recall@100 across various million-scale datasets (SIFT, DEEP, GIST, etc.) on an L40S GPU.
 - **Billion-scale beyond GPU memory.** fastGANN supports out-of-core and multi-GPU search, and achieves >1M QPS search throughput at 95% recall@100 for billion-scale SIFT1B and DEEP1B datasets using four H200 GPUs.
 - **No per-dataset tuning.** fastGANN adjusts its runtime parameters (pruning aggressiveness and speculation width) during each search, reaching near-static-optimal performance without manual tuning.
-- **Various graph and quantizer support.** Build graphs with SymphonyQG, DiskANN, or CAGRA, or import existing graphs and pair them with RaBitQ, TurboQuant, PQ or OPQ for GPU-accelerated search.
+- **Various graph and quantizer support.** Search any flat graph, e.g., SymQG, DiskANN (Vamana) or CAGRA graphs, built with fastGANN or imported, and pair it with RaBitQ, TurboQuant, PQ or OPQ for GPU-accelerated search.
 
 How fastGANN compares with other GPU ANNS methods (speedups at 95% recall@100):
 
@@ -168,16 +168,17 @@ add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE fastgann)
 ```
 
-## 🚧 Ongoing features
+## 🚧 Experimental features
 
 These features are under development right now:
 
-- **Filtered search.** Search only the vectors whose attributes match a filter, including range-filtering and label-filtering search.
-- **Large K.** Return thousands of nearest neighbors per query instead of tens or hundreds, which needs a much wider beam and makes each search more costly.
-- **Out-of-distribution queries.** Search with queries from a different distribution than the indexed vectors, such as text queries over image embeddings.
+- **Filtered search.** Search only the vectors whose attributes match a filter, including range-filtered and label-filtered search.
+- **Declarative search.** Specify a target recall instead of a beam size, and fastGANN adjusts each search to meet it.
+- **Efficient large K.** Return thousands of nearest neighbors per query instead of tens or hundreds, which needs a much wider beam and makes each search more costly.
 - **Fast indexing.** Build graphs faster than existing construction methods, so large datasets are ready to search sooner.
 - **Streaming updates.** Insert and delete vectors in an existing index while it serves queries, without rebuilding it from scratch.
 - **Heterogeneous hardware.** Fast search on CPUs as well as GPUs, so fastGANN runs on whatever hardware is available.
+- **Out-of-distribution queries.** Search with queries from a different distribution than the indexed vectors, such as text queries over image embeddings.
 
 ## 📖 Citation
 
