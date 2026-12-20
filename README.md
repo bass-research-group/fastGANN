@@ -177,7 +177,7 @@ These features are under development right now:
 - **Efficient large K.** Return thousands of nearest neighbors per query instead of tens or hundreds, which needs a much wider beam and makes each search more costly.
 - **Fast indexing.** Build graphs faster than existing construction methods, so large datasets are ready to search sooner.
 - **Streaming updates.** Insert and delete vectors in an existing index while it serves queries, without rebuilding it from scratch.
-- **Heterogeneous hardware.** Fast search on CPUs as well as GPUs, so fastGANN runs on whatever hardware is available.
+- **Heterogeneous hardware.** Efficient hardware-aware (tensor core, AMX, etc.) search on various vendor CPUs, GPUs, and accelerators (TPU, DPU, etc.).
 - **Out-of-distribution queries.** Search with queries from a different distribution than the indexed vectors, such as text queries over image embeddings.
 
 ## 📖 Citation
