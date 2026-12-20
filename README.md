@@ -196,6 +196,7 @@ If you use fastGANN in your research, please cite our papers:
 }
 ```
 
+<!--
 ```bibtex
 @inproceedings{sun2026fastgann,
       title={Fast{GANN}: Marrying Quantization with Pruning for {GPU} {ANNS}},
@@ -205,3 +206,4 @@ If you use fastGANN in your research, please cite our papers:
       url={https://openreview.net/forum?id=FiMBPm5JxL},
 }
 ```
+-->
