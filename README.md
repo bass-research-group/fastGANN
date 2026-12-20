@@ -182,7 +182,7 @@ These features are under development right now:
 
 ## 📖 Citation
 
-If you use fastGANN in your research, please cite our papers:
+If you use fastGANN in your research, please cite our paper:
 
 ```bibtex
 @misc{sun2026ultrafastgpugraphanns,
