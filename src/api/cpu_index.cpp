@@ -42,6 +42,7 @@ struct CpuIndex::Impl {
 
 CpuIndex CpuIndex::load_node(const Vectors& vectors, const std::string& graph_path, const std::string& codebook) {
     const BaseRows rows(vectors);
+    rows.check_finite();
     const GraphFile graph(graph_path);
     auto impl = std::make_unique<Impl>();
     const size_t n = rows.count(), dim = rows.dim(), degree = graph.degree();

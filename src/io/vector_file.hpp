@@ -4,6 +4,8 @@
 
 #include <cuda_fp16.h>
 #include <type_traits>
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -154,8 +156,32 @@ public:
             std::memcpy(out, r, dim_ * sizeof(float));
         }
     }
+    /** @brief Throw at the first NaN or infinity, which spoils a codebook, graph or cache rank. UINT8 rows always pass. */
+    void check_finite() const {
+        if (type_ == fastgann::DataType::Float16) check_finite<__half>();
+        if (type_ == fastgann::DataType::Float32) check_finite<float>();
+    }
 
 private:
+    template <typename T>
+    void check_finite() const {
+        auto finite = [&](size_t i, size_t j) {
+            const T x = reinterpret_cast<const T*>(raw(i))[j];
+            if constexpr (std::is_same_v<T, __half>) return std::isfinite(__half2float(x));
+            else return std::isfinite(x);
+        };
+        size_t bad = n_;
+#pragma omp parallel for reduction(min : bad)
+        for (size_t i = 0; i < n_; ++i)
+            for (size_t j = 0; j < dim_; ++j)
+                if (!finite(i, j)) bad = std::min(bad, i);
+        if (bad == n_) return;
+        size_t col = 0;
+        while (finite(bad, col)) ++col;
+        throw std::invalid_argument("Expected a finite value at row " + std::to_string(bad) + ", column " +
+                                    std::to_string(col));
+    }
+
     std::unique_ptr<MappedFile> file_;
     const uint8_t* first_ = nullptr;
     size_t n_ = 0, dim_ = 0, stride_ = 0;

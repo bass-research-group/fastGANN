@@ -48,6 +48,7 @@ void build_cache_rank(const Vectors& vectors, const std::string& graph, const st
     if (rule.method == cache_rank::Kind::HOP_DEGREE_PATH) {
         const BaseRows base(vectors);
         if (base.count() != nodes) throw std::invalid_argument("Vectors do not match the graph's node count");
+        base.check_finite();
         entry = compute_entry_point(base);
     }
     const uint32_t* adjacency = file.adjacency();
@@ -71,6 +72,7 @@ void build_edge_index(const Vectors& vectors, const std::string& graph, const st
     if (!pq && params.quantizer != Quantizer::RaBitQ) throw std::invalid_argument("Per-edge codes are RaBitQ or PQ");
     if (params.threads < 0) throw std::invalid_argument("Edge index threads must be 0 (all) or positive");
     const BaseRows base(vectors);
+    base.check_finite();
     const OmpThreads omp_threads;
     const int threads = params.threads > 0 ? params.threads : omp_threads.saved;
     omp_set_num_threads(threads);
@@ -94,6 +96,7 @@ void build_graph(const Vectors& vectors, const std::string& path, GraphBuilder b
     }
     if (params.threads < 0) throw std::invalid_argument("Graph threads must be 0 (all) or positive");
     const BaseRows base(vectors);
+    base.check_finite();
     const size_t n = base.count();
     if (params.degree > 0 && n <= static_cast<size_t>(params.degree)) {
         throw std::invalid_argument("The graph needs more nodes than its degree");
