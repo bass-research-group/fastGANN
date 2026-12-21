@@ -7,12 +7,12 @@ namespace cpu_search {
 
 // Each parent supplies its own estimate of a child. Keep duplicate candidates
 // until expansion and use the parent's exact L2 in the FastScan estimate.
-class EdgeScorer {
+class RabitqEdgeScorer {
  public:
   static constexpr bool mark_on_score = false;
   static constexpr bool needs_parent_exact = true;
 
-  explicit EdgeScorer(const QuantizationGraph& index)
+  explicit RabitqEdgeScorer(const QuantizationGraph& index)
       : qg(index), rotated_query(static_cast<float*>(std::aligned_alloc(64, index.get_padded_dim() * sizeof(float))), std::free),
         quantized_query(index.get_padded_dim()), lut(4 * index.get_padded_dim()),
         raw_buf_32(index.get_degree()), result_f_buf(index.get_degree()) {
@@ -29,7 +29,7 @@ class EdgeScorer {
   }
 
   struct Prepared {
-    EdgeScorer& worker;
+    RabitqEdgeScorer& worker;
     QuantizationGraph::QueryFactors qf;
 
     void scan_all_neighbors(vidType cur_node, float exact_dist, const vidType*, size_t,
@@ -52,7 +52,7 @@ class EdgeScorer {
 };
 
 // Keep FastScan in its own translation unit so node search retains strict floating-point arithmetic.
-void run_symqg_parallel(const QuantizationGraph& index, const SearchInput& input,
+void search_rabitq_edge(const QuantizationGraph& index, const SearchInput& input,
                         vidType* ids, float* distances, SearchResult* counts);
 
 }  // namespace cpu_search

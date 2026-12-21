@@ -1,6 +1,6 @@
 // FastScan residual product quantization for SymphonyQG-experiment's EGPQ index.
 // Layout and estimates follow QGEdgePQ (78fba17b). Traversal is the common CPU engine.
-#include "pq_scorer.hpp"
+#include "scorers/pq_edge.hpp"
 
 #include <bit>
 #include <cfloat>
@@ -48,8 +48,8 @@ PQGraph::PQGraph(const std::string& path, size_t dimension, size_t neighbors_per
   }
 }
 
-void run_edge_pq(const PQGraph& graph, const SearchInput& input, vidType* ids, float* distances, SearchResult* counts) {
-  beam_cpu_search<PQScorer>(graph, input, ids, distances, counts);
+void search_pq_edge(const PQGraph& graph, const SearchInput& input, vidType* ids, float* distances, SearchResult* counts) {
+  beam_cpu_search<PQEdgeScorer>(graph, input, ids, distances, counts);
 }
 
 }  // namespace cpu_search

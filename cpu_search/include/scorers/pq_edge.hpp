@@ -31,7 +31,7 @@ class PQGraph {
   std::unique_ptr<float, decltype(&std::free)> rows{nullptr, std::free};
 };
 
-struct PQScorer {
+struct PQEdgeScorer {
   static constexpr bool mark_on_score = false;
   static constexpr bool needs_parent_exact = true;
 
@@ -40,7 +40,7 @@ struct PQScorer {
   std::vector<float> table;
   std::vector<uint8_t> lut;
 
-  explicit PQScorer(const PQGraph& index)
+  explicit PQEdgeScorer(const PQGraph& index)
       : graph(index), rotated(static_cast<float*>(std::aligned_alloc(64, graph.padded * sizeof(float))), std::free),
         table(4 * graph.padded), lut(table.size()) {
     if (!rotated) throw std::bad_alloc();
@@ -55,7 +55,7 @@ struct PQScorer {
   }
 
   struct Prepared {
-    const PQScorer& scorer;
+    const PQEdgeScorer& scorer;
     float scale, offset, norm;
 
     void scan_all_neighbors(vidType cur_node, float exact_dist, const vidType*, size_t degree,
@@ -106,6 +106,6 @@ struct PQScorer {
   }
 };
 
-void run_edge_pq(const PQGraph& graph, const SearchInput& input, vidType* ids, float* distances, SearchResult* counts);
+void search_pq_edge(const PQGraph& graph, const SearchInput& input, vidType* ids, float* distances, SearchResult* counts);
 
 }  // namespace cpu_search
