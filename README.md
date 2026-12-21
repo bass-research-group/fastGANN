@@ -18,16 +18,16 @@ fastGANN is an ultra-fast approximate nearest neighbor search (ANNS) system on G
 - **No per-dataset tuning.** fastGANN adjusts its runtime parameters (pruning aggressiveness and speculation width) during each search, reaching near-static-optimal performance without manual tuning.
 - **Various graph and quantizer support.** Search any flat graph, e.g., SymQG, DiskANN (Vamana) or CAGRA graphs, built with fastGANN or imported, and pair it with RaBitQ, TurboQuant, PQ or OPQ for GPU-accelerated search.
 
-How fastGANN compares with other GPU ANNS methods (speedups at 95% recall@100):
+How fastGANN compares with other GPU ANNS methods (fastGANN's speedup over each, at 95% recall@100):
 
-| Method | Search speed (fastGANN's speedup over it) | Scale beyond one GPU | Tuning | Graphs and quantizers |
+| Method | Search speed | Scale beyond one GPU | Tuning | Graphs and quantizers |
 |---|---|---|---|---|
-| [CAGRA (cuVS)](https://github.com/NVIDIA/cuvs) | **6.5×** on L40S, 4.4× on H200 (geomean, 6 datasets of 1M) | Multi-GPU in cuVS (sharded or replicated); no out-of-core. Out of memory on T2I-1B with 4×H200 | Kernel and team size chosen automatically | Own graph (NN-Descent or IVF-PQ kNN graph, then rank-based pruning), degree 64 by default; uncompressed fp32 by default, optional VPQ |
-| [PathWeaver](https://github.com/AIS-SNU/PathWeaver) | **5.2×** on L40S, 5.5× on H200 | Multi-GPU; no out-of-core. Per-edge codes inflate the index (out of memory on SIFT-100M with one A100) | Fixed defaults (cool-down = 30% of max iterations); best prune ratio and cool-down vary per dataset and need a sweep | CAGRA graph (degree 64) plus a sign vector per edge (1 bit per dimension) |
+| [CAGRA (cuVS)](https://github.com/NVIDIA/cuvs) | **6.5×** on L40S, 4.4× on H200 (geomean, 6 datasets of 1M) | Multi-GPU in cuVS; no out-of-core. Out of memory on T2I-1B with 4×H200 | Kernel and team size chosen automatically | Own graph (NN-Descent or IVF-PQ kNN graph, then rank-based pruning), degree 64 by default; uncompressed fp32 by default, optional VPQ |
+| [PathWeaver](https://github.com/AIS-SNU/PathWeaver) | **5.2×** on L40S, 5.5× on H200 | Multi-GPU; no out-of-core. Per-edge codes inflate index (out of memory on SIFT-100M with one A100) | Fixed defaults (cool-down = 30% of max iterations); best prune ratio and cool-down vary per dataset and need a sweep | CAGRA graph (degree 64) plus a sign vector per edge (1 bit per dimension) |
 | [Jasper](https://github.com/saltsystemslab/Jasper) | **4.6×** on L40S, 11.0× on H200 | Single GPU, in device memory | Fixed R = 64; block size set by dimension | Own Vamana graph with batch inserts and deletes; fp16 vectors or 4-bit RaBitQ per node |
 | [IVF-RaBitQ](https://github.com/Stardust-SJF/cuvs_rabitq) | **12.8×** on L40S (7.3–25.3×), 23.7× on H200 | Single GPU, in device memory | Bits per dimension set by hand (default 8) | IVF index, no graph; extended RaBitQ, no raw-vector rerank |
 | [GustANN](https://github.com/thustorage/GustANN) | **1.7×** at 1B on one H200; **3.2–9.2×** at 100M | Out-of-core on a single GPU (index on SSD); no inner-product distance | I/O pipeline knobs (B, T, C) set by hand, with presets per I/O backend | DiskANN/Vamana graph (built with R = 128); PQ codes |
-| **fastGANN** | **Fastest** on every dataset, consistent across 6 GPU models (RTX 2000 Ada to H200) | **Multi-GPU and out-of-core:** 1.47M QPS on SIFT1B and 1.62M on DEEP1B with 4×H200, **3.4× over cuVS** | **None per dataset:** pruning ratio ρ and speculation width θ auto-adapt | Supports **any flat graph**, e.g., SymQG, Vamana and CAGRA graphs; **diverse quantization methods**, e.g., PQ, RaBitQ, TurboQuant |
+| **fastGANN** | **Fastest** on every dataset, consistent across 6 GPU models (RTX 2000 Ada to H200) | **Multi-GPU and out-of-core:** 1.47M QPS on SIFT1B and 1.62M on DEEP1B with 4×H200, **3.4× over cuVS** | **No hand-tuning needed:** pruning ratio ρ and speculation width θ auto-adapt | Supports **any flat graph**, e.g., SymQG, Vamana and CAGRA graphs; **diverse quantization methods**, e.g., PQ, RaBitQ, TurboQuant |
 
 ## 🚀 Quick start
 
