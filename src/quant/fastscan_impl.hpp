@@ -16,8 +16,6 @@
 
 #define LOWBIT(x) ((x) & (-(x)))
 
-namespace cpu_search {
-
 constexpr static size_t kBatchSize = 32;
 
 constexpr static std::array<int, 16> kPos = {
@@ -231,5 +229,3 @@ inline void appro_dist_impl(
     abort();
 #endif
 }
-
-}  // namespace cpu_search

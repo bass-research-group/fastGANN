@@ -1,4 +1,5 @@
 #pragma once
+// The CPU search's beam: a sorted queue of candidates, the host counterpart of beam/sort.cuh.
 
 #include <immintrin.h>
 
@@ -11,8 +12,6 @@
 #include <type_traits>
 #include <vector>
 
-namespace cpu_search {
-
 struct Candidate {
   uint32_t id = 0;
   float distance = std::numeric_limits<float>::max();
@@ -23,9 +22,9 @@ static_assert(sizeof(Candidate) == 8 && offsetof(Candidate, distance) == 4);
 
 inline constexpr uint32_t kCheckedMask = uint32_t{1} << 31;
 
-// BSC's new_pqueue_t interface over packed (ID, distance) entries. As in
-// RaBitQ-Library's SearchBuffer, the high ID bit marks expansion and a new
-// candidate goes before equal distances. The SIMD lookup finds that same slot.
+// A sorted queue of packed (ID, distance) entries. The high ID bit marks an
+// expanded entry, and a new candidate goes before equal distances. The SIMD
+// lookup finds that same slot.
 template <typename T>
 class new_pqueue_t {
   static_assert(std::is_same_v<T, uint32_t>, "Packed queue requires 32-bit unsigned IDs");
@@ -115,5 +114,3 @@ class new_pqueue_t {
   size_t next_idx = 0;
   size_t queue_capacity = 0;
 };
-
-}  // namespace cpu_search

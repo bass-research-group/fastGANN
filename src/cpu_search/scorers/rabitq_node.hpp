@@ -1,6 +1,5 @@
 #pragma once
-// One RaBitQ code per node (not per edge), read from an FGNODE01 version 2 codebook
-// (src/io/codebook_file.hpp; written by tools/build_codebook).
+// The per-node RaBitQ scorer: one code per node (not per edge), from a RabitqNodeIndex, dotted with the query by VNNI.
 
 #include <immintrin.h>
 
@@ -17,100 +16,15 @@
 #include <utility>
 #include <vector>
 
-#include "cpu_search/huge_vector.hpp"
+#include "common/host_memory.hpp"
 #include "cpu_search/search.hpp"
-#include "cpu_search/utils.h"
-#include "io/codebook_file.hpp"
-#include "quant/layout.hpp"
+#include "index/rabitq_node_index.hpp"
+#include "quant/rotate_query.hpp"
 
 namespace cpu_search {
 
-inline constexpr size_t kMaxPaddedDim = 4096;
-
-struct alignas(64) CodeLine {
-  std::array<uint8_t, 64> bytes;
-};
-static_assert(sizeof(CodeLine) == 64);
-
-// Per-node estimator terms: the score is add + scale * (dot - midpoint * sum(query)) after
-// folding scaled_sum = scale * (sum(code) - midpoint * padded_dim) into the query bias.
-struct Factors {
-  float add;
-  float scale;
-  float scaled_sum;
-};
-
-// Codes of every node (lines 64-byte lines each) and their factors, in two arrays.
-class NodeCodes {
- public:
-  unsigned bits = 0;
-  size_t dim = 0;
-  size_t padded_dim = 0;
-  size_t lines = 0;
-  std::vector<float> signs, centroid;  // FWHT signs scaled by 1/sqrt(padded_dim); rotated centroid
-
-  bool empty() const { return factors_.empty(); }
-  const CodeLine* code(uint32_t id) const { return code_lines_.data() + size_t(id) * lines; }
-  const Factors& factor(uint32_t id) const { return factors_[id]; }
-
-  // Load an L2 RaBitQ codebook of n nodes of base_dim; its code must fill whole 64-byte lines.
-  void load(const char* path, size_t n, size_t base_dim) {
-    std::ifstream book(path, std::ios::binary);
-    std::array<char, 8> magic;
-    std::array<uint32_t, 5> head;  // version, n, dim, bits, metric
-    uint64_t seed;
-    std::array<uint32_t, 2> rotation;  // rotation tag, code dimension
-    read(book, magic.data(), magic.size());
-    read(book, head.data(), head.size());
-    read(book, &seed, 1);
-    read(book, rotation.data(), rotation.size());
-    bits = head[3];
-    dim = base_dim;
-    padded_dim = rotation[1];
-    if (std::string_view(magic.data(), magic.size()) != "FGNODE01" || head[0] != 2 || head[1] != n ||
-        head[2] != base_dim || head[4] != 0 || rotation[0] != NODE_ROT_FWHT || (bits != 1 && bits != 2 && bits != 4) ||
-        padded_dim != size_t(node_paddim(int(base_dim), int(bits))) || bits * padded_dim % 512 != 0 ||
-        padded_dim > kMaxPaddedDim)
-      throw std::runtime_error("Unsupported per-node RaBitQ codebook " + std::string(path));
-    lines = bits * padded_dim / 512;
-    signs.resize(padded_dim);
-    centroid.resize(padded_dim);
-    read(book, signs.data(), signs.size());
-    read(book, centroid.data(), centroid.size());
-
-    const auto code_mask = (1u << bits) - 1;
-    std::array<int, 256> byte_sum{};
-    for (unsigned value = 0; value < byte_sum.size(); ++value)
-      for (unsigned shift = 0; shift < 8; shift += bits) byte_sum[value] += (value >> shift) & code_mask;
-    const float midpoint_sum = 0.5f * code_mask * padded_dim;
-    code_lines_.resize(n * lines);
-    factors_.resize(n);
-    for (size_t node = 0; node < n; ++node) {
-      auto* code_lines = code_lines_.data() + node * lines;
-      read(book, code_lines, lines);
-      std::array<float, node_factors()> factor;
-      read(book, factor.data(), factor.size());
-      int code_sum = 0;
-      for (size_t line = 0; line < lines; ++line)
-        for (uint8_t byte : code_lines[line].bytes) code_sum += byte_sum[byte];
-      factors_[node] = {factor[0], factor[1], factor[1] * (float(code_sum) - midpoint_sum)};
-    }
-    if (book.peek() != EOF) throw std::runtime_error("Unexpected codebook tail " + std::string(path));
-  }
-
- private:
-  template <typename T>
-  static void read(std::istream& input, T* data, size_t count) {
-    if (!input.read(reinterpret_cast<char*>(data), count * sizeof(T)))
-      throw std::runtime_error("Truncated per-node codebook");
-  }
-
-  HugeVector<CodeLine> code_lines_;
-  HugeVector<Factors> factors_;
-};
-
-// Squared L2 with RaBitQ-Library's summation order (euclidean_sqr in src/simd/space_float_kernels.hpp):
-// four accumulators over 64-float blocks, then 16-float steps, then a masked tail. Results match it bit for bit.
+// Squared L2 in a fixed summation order: four accumulators over 64-float blocks, then 16-float steps, then a
+// masked tail.
 inline float euclidean_sqr(const float* a, const float* b, size_t dim) {
 #if !defined(__CUDACC__) && defined(__AVX512F__)
   auto step = [&](__m512 sum, size_t at) {
@@ -140,11 +54,11 @@ inline float euclidean_sqr(const float* a, const float* b, size_t dim) {
 #endif
 }
 
-// The rotated query quantized to six bits per coordinate (as QuantizationGraph::query_prepare
+// The rotated query quantized to six bits per coordinate (as RabitqEdgeIndex::query_prepare
 // does), with the terms that turn a code/query dot product into an estimated squared distance.
 class QueryCode {
  public:
-  QueryCode(const float* query, const NodeCodes& book) : midpoint_(0.5f * ((1u << book.bits) - 1u)) {
+  QueryCode(const float* query, const RabitqNodeIndex& book) : midpoint_(0.5f * ((1u << book.bits) - 1u)) {
     const size_t pad = book.padded_dim;
     alignas(64) std::array<float, kMaxPaddedDim> rotated;
     rotate_vector(query, rotated.data(), book.signs.data(), book.dim, pad);
@@ -235,7 +149,7 @@ struct RabitqNodeScorer {
   static constexpr bool mark_on_score = true;
   static constexpr bool needs_parent_exact = false;
 
-  const NodeCodes& codes;
+  const RabitqNodeIndex& codes;
 
   static float exact(const float* row, const float* query, size_t dim) {
     return euclidean_sqr(row, query, dim);
@@ -248,11 +162,11 @@ struct RabitqNodeScorer {
   }
 
   struct Prepared {
-    const NodeCodes& codes;
+    const RabitqNodeIndex& codes;
     QueryCode query;
     VnniDot<Bits> dot;
 
-    Prepared(const NodeCodes& book, const float* row) : codes(book), query(row, book), dot(query.codes(), book.lines) {}
+    Prepared(const RabitqNodeIndex& book, const float* row) : codes(book), query(row, book), dot(query.codes(), book.lines) {}
 
     void scan_all_neighbors(vidType, float, const vidType* neighbors, size_t degree,
                             const uint8_t* admissible, float* appro_dist) const {
@@ -270,6 +184,6 @@ struct RabitqNodeScorer {
 };
 
 // Estimate-based node search omits work counters in the timed path.
-void search_rabitq_node(const NodeCodes& codes, const SearchInput& in, vidType* ids, float* distances, SearchResult* counts);
+void search_rabitq_node(const RabitqNodeIndex& codes, const SearchInput& in, vidType* ids, float* distances, SearchResult* counts);
 
 }  // namespace cpu_search

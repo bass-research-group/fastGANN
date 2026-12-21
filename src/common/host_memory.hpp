@@ -1,8 +1,11 @@
 #pragma once
-// Host allocations for the index rows. Host-only.
+// Host allocations in huge pages for the index rows and the CPU search's node arrays. Host-only.
 
 #include <cstddef>
 #include <cstdlib>
+#include <limits>
+#include <new>
+#include <vector>
 
 #include <sys/mman.h>
 
@@ -16,3 +19,22 @@ static inline float* huge_rows(size_t bytes) {
     if (rows != nullptr) madvise(rows, size, MADV_HUGEPAGE);
     return static_cast<float*>(rows);
 }
+
+/** @brief std::vector allocator whose storage comes from huge_rows. */
+template <typename T>
+struct HugePageAllocator {
+    using value_type = T;
+
+    T* allocate(size_t n) {
+        if (n > std::numeric_limits<size_t>::max() / sizeof(T)) throw std::bad_array_new_length();
+        auto* rows = reinterpret_cast<T*>(huge_rows(n * sizeof(T)));
+        if (rows == nullptr) throw std::bad_alloc();
+        return rows;
+    }
+    void deallocate(T* pointer, size_t) noexcept { std::free(pointer); }
+    bool operator==(const HugePageAllocator&) const noexcept { return true; }
+};
+
+/** @brief A std::vector in huge pages, as the CPU search keeps its node arrays. */
+template <typename T>
+using HugeVector = std::vector<T, HugePageAllocator<T>>;

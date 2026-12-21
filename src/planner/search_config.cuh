@@ -7,7 +7,7 @@
 #include "common/utils.cuh"
 #include "hashmap/hash_table.cuh"
 #include "beam/sort.cuh"
-#include "quant/query.cuh"
+#include "quant/rotate_query.cuh"
 
 // Search constants (the paper's settings) and the shared-memory layout the planner sizes launches with. Phase 1
 // expands PHASE1_THETA parents at a rho keeping PHASE1_KEEP neighbors, raised by expander progress; after

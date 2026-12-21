@@ -11,9 +11,8 @@
 // Code bytes per edge are the same as 1-bit RaBitQ (padded_dim/8); per-edge factors shrink from 3
 // floats to 1.
 //
-// From cxh's cpu_search branch (65dbb8e, SymphonyQG-experiment patch 0002), kept to the build and save; the
-// pq_edge scorer of cpu_search reads the saved file. Needs friend access to QuantizedGraph
-// (third_party/symphonyqg-neighbors.patch).
+// Only the build and the save are here; the pq_edge scorer (cpu_search/scorers/pq_edge.hpp) reads the saved file.
+// Needs friend access to QuantizedGraph (third_party/symphonyqg-neighbors.patch).
 
 #include <omp.h>
 

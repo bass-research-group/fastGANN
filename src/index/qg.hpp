@@ -94,39 +94,24 @@ private:
             file.seekg(0);
             fc.rdbuf(file.rdbuf());
         }
-        char magic[8]{};
-        uint32_t head[5]{};
-        uint64_t seed = 0;
-        fc.read(magic, 8);
-        fc.read(reinterpret_cast<char*>(head), sizeof(head));
-        fc.read(reinterpret_cast<char*>(&seed), sizeof(seed));
-        const uint32_t bits = head[3];
-        if (fc && !std::memcmp(magic, "FGNODE01", 8) && head[0] == 3)
-            throw std::runtime_error("Version 3 node codebook (old TurboQuant quantizer ids), rebuild it with build_codebook: " +
-                                     node_path);
-        if (!fc || std::memcmp(magic, "FGNODE01", 8) || (head[0] != 2 && head[0] != 4) || head[4] > 1)
-            throw std::runtime_error("Invalid or unsupported node-codebook header or version: " + node_path);
-        if (head[1] != n || head[2] != dim || head[4] != (metric == METRIC_IP ? 1u : 0u))
+        const NodeHeader head = read_node_header(fc, node_path);
+        if (head.n != n || head.dim != dim || head.metric != (metric == METRIC_IP ? 1u : 0u))
             throw std::runtime_error("Node codebook does not match base shape or metric");
-        code_bits_ = static_cast<int>(bits);
-        uint32_t extra[3] = {0, 0, static_cast<uint32_t>(QUANT_RBQ)};
-        fc.read(reinterpret_cast<char*>(extra), head[0] == 4 ? 12 : 8);
-        if (!fc || extra[2] > static_cast<uint32_t>(QUANT_PQ))
-            throw std::runtime_error("Invalid or unsupported node-codebook quantizer: " + node_path);
-        quant_type_ = static_cast<QuantType>(extra[2]);
+        code_bits_ = static_cast<int>(head.bits);
+        quant_type_ = head.quant;
         const bool turbo = quant_turbo(quant_type_), pq = quant_type_ == QUANT_PQ;
-        opq_ = pq && extra[0] == NODE_ROT_OPQ;
-        if (extra[0] != node_rotation(quant_type_, opq_))
+        opq_ = pq && head.rotation == NODE_ROT_OPQ;
+        if (head.rotation != node_rotation(quant_type_, opq_))
             throw std::runtime_error("Unsupported node-codebook rotation (RaBitQ needs the FWHT): " + node_path);
         if (!node_valid(quant_type_, code_bits_))
             throw std::runtime_error("Unsupported node-codebook bits: " + node_path);
-        if (pq && (extra[1] > dim || !pq_shape_valid(static_cast<int>(dim), static_cast<int>(extra[1]), code_bits_)))
+        if (pq && (head.cdim > dim || !pq_shape_valid(static_cast<int>(dim), static_cast<int>(head.cdim), code_bits_)))
             throw std::runtime_error("Unsupported node-codebook subspaces: " + node_path);
         padded_dim_ = turbo ? size_t(1) << static_cast<size_t>(std::ceil(std::log2(dim)))
-                    : pq    ? extra[1]
+                    : pq    ? head.cdim
                             : static_cast<size_t>(node_paddim(static_cast<int>(dim), code_bits_));
         const size_t cdim = padded_dim_;
-        if (extra[1] != cdim) throw std::runtime_error("Node-codebook code dimension mismatch: " + node_path);
+        if (head.cdim != cdim) throw std::runtime_error("Node-codebook code dimension mismatch: " + node_path);
         const size_t jwords = static_cast<size_t>(node_words(static_cast<int>(cdim), code_bits_));
         nodefactn_ = static_cast<uint32_t>(node_factors());
         const uint64_t rbytes = (turbo ? uint64_t(cdim) * dim
@@ -135,7 +120,7 @@ private:
                                        : cdim) * 4;
         const size_t centers = turbo || pq ? dim : cdim;
         num_levels_ = turbo ? size_t(1) << code_bits_ : pq ? cdim : 0;
-        const uint64_t heads = 36 + (head[0] == 4 ? 12 : 8);
+        const uint64_t heads = head.bytes();
         if (cbytes != heads + rbytes + uint64_t(centers) * 4 + uint64_t(num_levels_) * 4 +
                           uint64_t(n) * (jwords + nodefactn_) * 4)
             throw std::runtime_error("Node-codebook size mismatch: " + node_path);

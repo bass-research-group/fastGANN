@@ -1,79 +1,135 @@
-# CPU graph search
+# Searching on the CPU
 
-`cpu_search` runs squared-L2 beam search with one of three scorers: SymphonyQG per-edge RaBitQ (`rabitq_edge`), per-edge residual PQ (`pq_edge`) or per-node RaBitQ (`rabitq_node`). OpenMP distributes queries across threads. All three use the same beam, visited set, pruning policies and result handling in `src/cpu_search/search.hpp`. Each scorer keeps its header and source together in `src/cpu_search/scorers/`: `<name>.hpp` and `<name>.cpp`.
+`cpu_search` runs the graph search on CPU cores instead of the GPU. It reads the same base vectors, queries and ground truth as the GPU search, and reports recall and queries per second.
 
-The visited set is a per-worker, open-addressed hash table with linear probing. In estimate-based search, per-node search starts with a size hint of beam × degree since it records a visit when scoring each neighbor. The two per-edge scorers start with four slots per beam entry since they mark only expanded nodes. The initial capacity is rounded up to a power of two between 128 and 65,536 slots. A table grows when more than half full and reuses its storage across queries. There is no graph-sized bitmap.
+It scores neighbors with one of three kinds of codes:
 
-## How this extends ScaleANN beam search
+| Code type (`-codes`) | Codes | Files it reads |
+|---|---|---|
+| `rabitq_node` | one RaBitQ code per vector, 1, 2 or 4 bits | base vectors, a `.graph` and a RaBitQ codebook, the same files as the GPU search |
+| `rabitq_edge` | one 1-bit RaBitQ code per edge, as in [SymphonyQG](https://github.com/gouyt13/SymphonyQG) | one per-edge index file |
+| `pq_edge` | one 4-bit PQ code per edge | one per-edge index file |
 
-- `tools/cpu_search.cpp` follows the ScaleANN CPU driver. `run_ann_experiment` runs a warm-up and timed passes. `src/cpu_search/utils.h` provides `read_fvecs`, `read_ivecs`, `SearchResult`, `RunStats`, `compute_avg_recall` and `append_stats_to_csv`. The readers use the project’s checked vector files. Each query writes its IDs and distances into flat output rows.
-- `src/cpu_search/search.hpp` generalizes ScaleANN’s `beam_cpu_rabitq` and the parallel branch’s `symqg_parallel` into `beam_cpu_search`. OpenMP distributes queries across workers. Each worker reuses a `frontier`, a `result_pool`, a visited filter and scorer buffers.
-- `src/cpu_search/pqueue.hpp` and `src/cpu_search/hash_filter.hpp` implement the ScaleANN operations used by the loop. `new_pqueue_t<vidType>` keeps packed entries, SIMD insertion and equal-distance ordering. `hash_filter<vidType>` uses linear probing and supports erasing tied evictions. Its size depends on the search workload.
-- The scorers `RabitqEdgeScorer`, `PQEdgeScorer` and `RabitqNodeScorer` supply `query_prepare` and `scan_all_neighbors`. The SymphonyQG path uses `QuantizationGraph::QueryBuffers`, `QueryFactors` and `scan_all_neighbors_32`. Node search keeps its own exact L2 summation order for reproducibility.
+A per-node code is the same from every parent, so `rabitq_node` scores each node once. A per-edge code is stored with each edge, so it is more accurate, but the index is larger.
 
-## Build
+## Setup
 
-The scorers are part of the fastGANN library and `cpu_search` is one of its tools. Search needs an AVX-512 CPU with VNNI. From a configured build directory:
+The CPU search needs AVX-512 with VNNI: an Intel Xeon from Cascade Lake on, or an AMD CPU from Zen 4 on. When you configure fastGANN on such a CPU, `cpu_search` is built with the other tools. On other CPUs, CMake prints that it skips the CPU search, and everything else builds.
+
+fastGANN compiles for the CPU it is built on, so build on the machine that runs the search. To build only this tool:
 
 ```bash
 cmake --build build --target cpu_search
-build/bin/cpu_search --help
 ```
 
-Build on the target host because the library uses `-march=native`. CMake compiles the FastScan scorers in `src/cpu_search/scorers/rabitq_edge.cpp` and `src/cpu_search/scorers/pq_edge.cpp` with `-Ofast`, and the driver and `src/cpu_search/scorers/rabitq_node.cpp` with `-O3`, to preserve their floating-point behavior.
+## Search with per-node codes
 
-## Per-edge RaBitQ (`rabitq_edge`)
+Build a graph and a RaBitQ codebook for L2 distance, as for the GPU search.
+
+C++:
+
+```cpp
+#include <fastgann/fastgann.hpp>
+
+fastgann::Vectors base;
+base.path = "sift/sift_base.fvecs";
+fastgann::build_graph(base, "sift/sift.graph");
+
+fastgann::CodebookParams params;
+params.bits = 4;
+fastgann::build_codebook(base, "sift/sift.rabitq4.l2.codebook", params);
+```
+
+Python:
+
+```python
+import fastgann
+
+base = fastgann.Vectors(path="sift/sift_base.fvecs")
+fastgann.build_graph(base, "sift/sift.graph")
+fastgann.build_codebook(base, "sift/sift.rabitq4.l2.codebook", fastgann.CodebookParams(bits=4))
+```
+
+Then search:
 
 ```bash
-build/bin/cpu_search -codes rabitq_edge -qg symqg.index -degree 32 \
-    -query query.fvecs -gt groundtruth.ivecs -k 100 -beam 128,256 -threads 16 -csv rabitq_edge.csv
+build/bin/cpu_search -codes rabitq_node -base sift/sift_base.fvecs -graph sift/sift.graph \
+    -codebook sift/sift.rabitq4.l2.codebook -query sift/sift_query.fvecs -gt sift/sift_groundtruth.ivecs \
+    -k 100 -beam 128,256
 ```
 
-Use a SymphonyQG FastScan index with 1-bit codes. `build_edge_rabitq` in `src/preprocessing/codebook/edge_codes.hpp` writes one over any graph file. Supply its degree (default 32, a multiple of 32) and queries matching the base dimension. The index stores the entry point, base vectors, packed codes, factors and neighbors. The engine reads the interleaved rows directly. It computes the parent's exact distance in SymphonyQG order before scoring neighbors. A child can receive different estimates from different parents until it is expanded. Zero-residual edges with NaN factors use the parent's exact distance.
+What the files need:
 
-## Per-edge PQ (`pq_edge`)
+- **The same node order.** Node `i` is row `i` of the base vectors, of the graph and of the codebook.
+- **A graph from fastGANN,** built or converted (see the [graph guide](../third_party/GRAPHS.md)). Any degree works. Empty slots (`0xFFFFFFFF`) are skipped.
+- **A RaBitQ codebook** with 1, 2 or 4 bits, for L2 distance. Each vector's code must fill whole 64-byte lines: 4 bits need more than 64 dimensions, 2 bits more than 128, and 1 bit more than 256. The default bits (`bits = 0`) always fit above 64 dimensions. The dimension can be at most 4096.
+
+## Search with per-edge codes
+
+A per-edge index holds the base vectors, the graph and the codes of every edge in one file. Build it from base vectors and a `.graph` with `build_edge_rabitq` or `build_edge_pq` (`src/preprocessing/codebook/edge_codes.hpp`). Each build draws a new random rotation, so two builds of the same graph give slightly different results.
 
 ```bash
-build/bin/cpu_search -codes pq_edge -qg graph.pq -degree 32 \
-    -query query.fvecs -gt groundtruth.ivecs -k 100 -beam 400,500 -threads 16 -csv pq_edge.csv
+build/bin/cpu_search -codes rabitq_edge -qg sift/sift.rabitq_edge.index -degree 32 \
+    -query sift/sift_query.fvecs -gt sift/sift_groundtruth.ivecs -k 100 -beam 128,256
+
+build/bin/cpu_search -codes pq_edge -qg sift/sift.pq_edge.index -degree 32 \
+    -query sift/sift_query.fvecs -gt sift/sift_groundtruth.ivecs -k 100 -beam 400,500
 ```
 
-Supply an EGPQ file from SymphonyQG-experiment's `QGEdgePQ` (patch 0002, commit `78fba17b`). `build_edge_pq` in `src/preprocessing/codebook/edge_codes.hpp` writes one over any graph file with that builder.
+What the index needs:
 
-The file includes its graph, entry ID, vectors, biases, centroids, packed codes and rotation signs. The degree must be a multiple of 32 and the dimension rounded up to a power of two must be 64 through 1024. Each edge uses a 4-bit centroid ID per four rotated residual dimensions and one float bias. This costs one packed bit per padded dimension. The CSV `bits` column gives the 4-bit centroid width in this mode.
+- **`-degree`** must match the index: a multiple of 32, 32 by default.
+- **The dimension:** `rabitq_edge` takes 33 to 2048 dimensions, `pq_edge` 33 to 1024.
+- **`rabitq_edge`** also reads an index saved by SymphonyQG itself, with 1-bit codes.
 
-By default, the engine ranks the beam by approximate distances, then records exact squared L2 distances for expanded vertices. Use Q-prune to filter neighbors by estimate before scoring them for the beam.
+The index stores its own start node.
 
-## Per-node RaBitQ (`rabitq_node`)
+## Pruning
 
-```bash
-build/bin/cpu_search -codes rabitq_node -base base.fvecs -graph graph.bin -codebook node4.codebook \
-    -query query.fvecs -gt groundtruth.ivecs -k 100 -beam 128,256 -threads 16 -csv rabitq_node.csv
-```
+By default, the search ranks the beam by the estimated distances of the codes. A pruning policy instead computes the exact distance of some neighbors and ranks the beam by those. It costs time and gains recall. Every code type takes every policy.
 
-The base vectors, graph rows, codes and ground truth must use the same zero-based node IDs.
+| `-pruning` | Which neighbors get an exact distance | `-threshold` |
+|---|---|---|
+| `estimate` (default) | none; the beam uses estimates | not used |
+| `tail` | those whose estimate is below the threshold times the beam's worst distance; all of them until the beam is full | 1.0 by default; 1.05 keeps a little more |
+| `ratio` | the best part of each node's neighbors by estimate | required: the part to drop, from 0 up to 1; 0.75 keeps the best quarter |
+| `exact` | all of them; codes are not used | not used |
 
-- `-graph` takes the binary format from `src/io/graph_file.hpp`. Two uint32 values give the node count and degree, followed by one full row of uint32 neighbor IDs per node. Every neighbor must be a valid node ID.
-- `-codebook` takes an FGNODE01 version 2 L2 RaBitQ codebook from `tools/build_codebook` with FWHT rotation and 1, 2 or 4 bits. The padded dimension must be at most 4096 and the code must fill whole 64-byte lines.
-- The default entry point is the base vector nearest the centroid. For same-graph comparisons, use the graph extracted from the SymphonyQG index and pass its printed `entry_point` as `-entry <id>`.
+## Options
 
-A node has the same estimate from every parent. The engine marks it when scored and computes the parent's exact distance in RaBitQ-Library order after scoring the neighbors.
+| Option | Default | Meaning |
+|---|---|---|
+| `-codes` | required | `rabitq_node`, `rabitq_edge` or `pq_edge` |
+| `-base`, `-graph`, `-codebook` | required for `rabitq_node` | the base vectors (`.fvecs` or `.bvecs`), the graph and the codebook |
+| `-qg` | required for per-edge codes | the per-edge index |
+| `-degree` | 32 | neighbors per node in the per-edge index |
+| `-query` | required | queries, `.fvecs` |
+| `-gt` | required | ground truth, `.ivecs`, at least `k` IDs per query |
+| `-k` | 100 | neighbors to return per query |
+| `-beam` | 128 | beam sizes, comma-separated, each at least `k` |
+| `-pruning`, `-threshold` | `estimate` | see [Pruning](#pruning) |
+| `-entry` | see below | the start node of every query |
+| `-threads` | all cores | CPU threads; `OMP_NUM_THREADS` works too |
+| `-trials` | 5 | timed passes per beam |
+| `-ids` | none | write the results to `<prefix>-<beam>.ids` |
+| `-csv` | none | add one row per beam to this file |
 
-## Q-prune
+Without `-entry`, `rabitq_node` starts from the base vector nearest the mean of all vectors, as the GPU search does, and the per-edge codes start from the node stored in the index.
 
-Every scorer accepts every policy, including per-node codes of 1, 2 or 4 bits. The default is `-pruning estimate`. The following policies rank admitted neighbors by full float32 squared distance.
+## Output
 
-- `-pruning tail -threshold 1.05` keeps estimates below the multiplier times the worst distance in a full beam. The default multiplier is 1.00.
-- `-pruning ratio -threshold 0.75` keeps up to max(1, floor(degree × 0.25)) candidates per expansion. The argument is the fraction to prune, in [0, 1).
-- `-pruning exact` disables the estimate filter.
+For each beam, `cpu_search` first runs all queries once to measure recall. Then it runs timed passes, each repeating all queries for at least one second, and reports the median rate. Loading the files and writing the results are not timed.
 
-Keep distinct CSV paths for different policies and cutoffs. The existing ScaleANN CSV schema records the code type and beam.
+`-ids` writes one file per beam with no header: the `uint32` IDs of all queries, then their `float` squared distances, `k` per query, query by query.
 
-## Common options and output
+`-csv` adds one row per beam. A new file gets a header first. If the file exists with a different header, `cpu_search` stops, so use a new file.
 
-All modes require `-query` (float fvecs) and `-gt` (ivecs with at least k IDs per query). Use `-entry` to override the default entry point, including with ID 0. The default k is 100 and the default beam is 128. Each value in the comma-separated `-beam` list must be at least k. `-threads` overrides the OpenMP thread count.
-
-Each beam runs one untimed warm-up for recall and optional result output. Each timed pass repeats the complete query batch until at least one second has elapsed. The driver prints the batch count, elapsed seconds and queries per second for each pass. It reports the median QPS of five passes by default. Set `-trials` to change the pass count. Loading, recall and file output are excluded from timing.
-
-- `-ids <prefix>` writes `<prefix>-<beam>.ids` from the warm-up. Each headerless file contains all query-major uint32 IDs followed by all query-major float32 squared distances, with k entries per query in each array.
-- `-csv <file>` appends one row per beam. Start a new file if the header differs. `Recall` is the percentage of ground-truth top-k hits. `Throughput`, `qps_lo` and `qps_hi` are median, minimum and maximum QPS. `Runtime` is seconds per original batch and `Latency` is milliseconds per query at median QPS. The legacy work counters cover both per-edge modes during warm-up and are zero for estimate-based per-node search. The last four columns record the `-codes` value, bit width, thread count and entry ID.
+| Column | Value |
+|---|---|
+| `TopK`, `Beam_size` | `k` and the beam |
+| `Runtime`, `Latency`, `Throughput` | seconds per pass over all queries, milliseconds per query, and queries per second, all at the median rate |
+| `Recall` | percent of the true `k` nearest neighbors found |
+| `Total_dist_comp`, `Total_dist_est`, `Total_extra_dist_comp`, `Total_full_dist_comp`, `Total_iter` | over all queries: exact distances, code estimates, exact distances to fill a short result, the sum of both exact counts, and nodes expanded. Zero for `rabitq_node` with `estimate`. |
+| `qps_lo`, `qps_hi` | the slowest and fastest pass |
+| `codes`, `bits`, `threads`, `entry` | the code type, bits per code (4 for `pq_edge`), threads and start node |
+| `pruning`, `threshold` | the policy and its threshold; empty when the policy takes none |

@@ -1,4 +1,5 @@
 #pragma once
+// The visited set of the CPU search, the host counterpart of hash_table.cuh.
 
 #include <algorithm>
 #include <bit>
@@ -6,10 +7,14 @@
 #include <limits>
 #include <vector>
 
-namespace cpu_search {
-
-// BSC hash_filter with linear probing instead of a separate overflow set.
-// Backward-shift deletion lets node search reconsider an evicted tie.
+/*-------------------------------------------- hash filter --------------------------------------------*/
+/**
+ * @brief A set of node IDs with open addressing and linear probing, reused across queries.
+ *
+ * The table starts at the size hint rounded up to a power of two in [128, 65536] and doubles when more than half
+ * full. The largest T marks an empty slot and cannot be stored. erase lets per-node search drop a tied node it
+ * evicted, so it can be scored again.
+ */
 template <typename T>
 class hash_filter {
   static constexpr T empty = std::numeric_limits<T>::max();
@@ -31,17 +36,20 @@ class hash_filter {
   explicit hash_filter(size_t hint)
       : seen(std::bit_ceil(std::clamp(hint, size_t{128}, size_t{65536})), empty), mask(seen.size() - 1) {}
 
+  /** @brief Empty the set; the table keeps its size for the next query. */
   void clear() {
     std::fill(seen.begin(), seen.end(), empty);
     used = 0;
   }
 
+  /** @brief Whether id is in the set. */
   bool contains(T id) const {
     size_t i = get_hash(id);
     while (seen[i] != empty && seen[i] != id) i = (i + 1) & mask;
     return seen[i] == id;
   }
 
+  /** @brief Insert id; false if it was already there. */
   bool add(T id) {
     size_t i = get_hash(id);
     while (seen[i] != empty) {
@@ -53,6 +61,7 @@ class hash_filter {
     return true;
   }
 
+  /** @brief Remove id if present, shifting the rest of its probe run back so lookups still find every entry. */
   void erase(T id) {
     size_t i = get_hash(id);
     while (seen[i] != id) {
@@ -70,5 +79,3 @@ class hash_filter {
     seen[i] = empty;
   }
 };
-
-}  // namespace cpu_search

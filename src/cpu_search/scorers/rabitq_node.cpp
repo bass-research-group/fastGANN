@@ -2,7 +2,7 @@
 
 namespace cpu_search {
 
-void search_rabitq_node(const NodeCodes& codes, const SearchInput& in, vidType* ids, float* distances, SearchResult* counts) {
+void search_rabitq_node(const RabitqNodeIndex& codes, const SearchInput& in, vidType* ids, float* distances, SearchResult* counts) {
   const bool track = in.pruning != Pruning::estimate;
   switch (codes.bits) {
     case 1: return track ? beam_cpu_search<RabitqNodeScorer<1>>(codes, in, ids, distances, counts)

@@ -1,5 +1,8 @@
 #pragma once
+// RabitqEdgeIndex: the per-edge RaBitQ index of the CPU search, a SymphonyQG index file (QuantizedGraph::save_index)
+// with 1-bit codes, loaded whole into huge pages. It also prepares a query and scans a node's neighbors with FastScan.
 
+#include <cassert>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -11,12 +14,10 @@
 #include <string>
 
 #include "common/host_memory.hpp"
-#include "cpu_search/fastscan_impl.hpp"
-#include "cpu_search/utils.h"
+#include "quant/fastscan_impl.hpp"
+#include "quant/rotate_query.hpp"
 
-namespace cpu_search {
-
-class QuantizationGraph {
+class RabitqEdgeIndex {
 public:
     struct QueryBuffers {
         float* rotated_query = nullptr;
@@ -33,7 +34,7 @@ public:
     };
 
     // Layout: entry point, rows of vectors/codes/factors/neighbors, then rotation signs.
-    QuantizationGraph(size_t dim, int degree, const std::string& path)
+    RabitqEdgeIndex(size_t dim, int degree, const std::string& path)
         : degree_(degree) {
         if (dim == 0 || degree <= 0 || degree % 32 != 0)
             throw std::runtime_error("Invalid codebook dimension or degree");
@@ -49,7 +50,7 @@ public:
         if (!in) throw std::runtime_error("Cannot open codebook: " + path);
         const auto file_bytes = in.tellg();
         const size_t signs_bytes = padded_dim_ * sizeof(float);
-        const size_t header_bytes = sizeof(vidType) + signs_bytes;
+        const size_t header_bytes = sizeof(uint32_t) + signs_bytes;
         if (file_bytes < 0 || static_cast<size_t>(file_bytes) <= header_bytes)
             throw std::runtime_error("Invalid codebook size");
         const size_t data_bytes = static_cast<size_t>(file_bytes) - header_bytes;
@@ -178,27 +179,25 @@ public:
             result_float, triple_x, fac_dq, fac_vq, appro_dist);
     }
 
-    const float* get_row(vidType node) const { return data_.get() + static_cast<size_t>(node) * row_offset_; }
-    const uint64_t* get_binary_codes(vidType node) const {
+    const float* get_row(uint32_t node) const { return data_.get() + static_cast<size_t>(node) * row_offset_; }
+    const uint64_t* get_binary_codes(uint32_t node) const {
         return reinterpret_cast<const uint64_t*>(get_row(node) + code_offset_);
     }
-    const float* get_factor(vidType node) const { return get_row(node) + factor_offset_; }
-    const vidType* get_neighbors(vidType node) const {
-        return reinterpret_cast<const vidType*>(get_row(node) + neighbor_offset_);
+    const float* get_factor(uint32_t node) const { return get_row(node) + factor_offset_; }
+    const uint32_t* get_neighbors(uint32_t node) const {
+        return reinterpret_cast<const uint32_t*>(get_row(node) + neighbor_offset_);
     }
     size_t get_stride() const { return row_offset_; }
     size_t get_num_nodes() const { return num_nodes_; }
     size_t get_padded_dim() const { return padded_dim_; }
     int get_degree() const { return degree_; }
-    vidType get_entry_point() const { return entry_point_; }
+    uint32_t get_entry_point() const { return entry_point_; }
 
 private:
     size_t num_nodes_, padded_dim_;
     int degree_;
-    vidType entry_point_;
+    uint32_t entry_point_;
     size_t code_offset_, factor_offset_, neighbor_offset_, row_offset_;
     std::unique_ptr<float, decltype(&std::free)> data_{nullptr, std::free};
     std::unique_ptr<float, decltype(&std::free)> signs_{nullptr, std::free};
 };
-
-}  // namespace cpu_search

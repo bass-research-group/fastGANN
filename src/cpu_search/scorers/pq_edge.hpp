@@ -8,39 +8,24 @@
 
 #include <cmath>
 
-#include "cpu_search/fastscan_impl.hpp"
 #include "cpu_search/search.hpp"
+#include "distance/distance.hpp"
+#include "index/pq_edge_index.hpp"
+#include "quant/fastscan_impl.hpp"
+#include "quant/rotate_query.hpp"
 
 namespace cpu_search {
-
-// EGPQ (QGEdgePQ): base vector | neighbor IDs | packed residuals | edge biases.
-// Each 4-bit ID selects one centroid in a 4-dimensional rotated subspace.
-class PQGraph {
- public:
-  PQGraph(const std::string& path, size_t dim, size_t degree);
-  const float* get_row(size_t id) const { return rows.get() + id * stride; }
-  const vidType* get_neighbors(size_t id) const { return reinterpret_cast<const vidType*>(get_row(id) + dim); }
-  const uint8_t* codes(size_t id) const { return reinterpret_cast<const uint8_t*>(get_neighbors(id) + degree); }
-  const float* bias(size_t id) const { return get_row(id) + dim + degree + degree * padded / 32; }
-
-  size_t n, dim, degree, padded, stride;
-  vidType entry;
-  std::vector<float> centroids, signs;
-
- private:
-  std::unique_ptr<float, decltype(&std::free)> rows{nullptr, std::free};
-};
 
 struct PQEdgeScorer {
   static constexpr bool mark_on_score = false;
   static constexpr bool needs_parent_exact = true;
 
-  const PQGraph& graph;
+  const PQEdgeIndex& graph;
   std::unique_ptr<float, decltype(&std::free)> rotated;
   std::vector<float> table;
   std::vector<uint8_t> lut;
 
-  explicit PQEdgeScorer(const PQGraph& index)
+  explicit PQEdgeScorer(const PQEdgeIndex& index)
       : graph(index), rotated(static_cast<float*>(std::aligned_alloc(64, graph.padded * sizeof(float))), std::free),
         table(4 * graph.padded), lut(table.size()) {
     if (!rotated) throw std::bad_alloc();
@@ -106,6 +91,6 @@ struct PQEdgeScorer {
   }
 };
 
-void search_pq_edge(const PQGraph& graph, const SearchInput& input, vidType* ids, float* distances, SearchResult* counts);
+void search_pq_edge(const PQEdgeIndex& graph, const SearchInput& input, vidType* ids, float* distances, SearchResult* counts);
 
 }  // namespace cpu_search

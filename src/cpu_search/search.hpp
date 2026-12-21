@@ -12,11 +12,17 @@
 #include <type_traits>
 #include <vector>
 
-#include "cpu_search/hash_filter.hpp"
-#include "cpu_search/pqueue.hpp"
-#include "cpu_search/utils.h"
+#include "beam/pqueue.hpp"
+#include "hashmap/hash_filter.hpp"
 
 namespace cpu_search {
+
+typedef uint32_t vidType;
+
+// IDs and distances go directly to the caller's output rows.
+struct SearchResult {
+  size_t dist_cmps = 0, dist_est = 0, extra_dist_cmps = 0, iters = 0;
+};
 
 enum class Pruning { estimate, tail, ratio, exact };
 
@@ -58,7 +64,7 @@ struct SearchInput {
 }
 
 // Q-prune ranks every admitted candidate by exact squared L2. A rejected
-// neighbor remains eligible from a different parent, as in BSC ratio search.
+// neighbor remains eligible from a different parent.
 template <typename Scorer, typename Index>
 void beam_qprune(const Index& index, const SearchInput& in, vidType* ids, float* distances, SearchResult* counts) {
   const auto policy = in.pruning;
@@ -175,7 +181,7 @@ void beam_qprune(const Index& index, const SearchInput& in, vidType* ids, float*
   }
 }
 
-// BSC beam_cpu_rabitq generalized to one traversal for all neighbor codes.
+// One beam search for every scorer.
 // Edge estimates depend on the parent, so only expanded IDs enter the filter.
 // Node estimates are reusable and enter the filter when first scored.
 // Each query writes straight into its own row of all_results.

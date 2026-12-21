@@ -22,7 +22,7 @@
 #include "planner/theta.cuh"
 #include "preprocessing/cache_rank/build_rank.hpp"
 #include "quant/layout.hpp"
-#include "quant/opq_rotate.cuh"
+#include "quant/rotate_query.cuh"
 #include "search/kernel_selection.cuh"
 
 INDEX_T QuantizationGraph::compute_entry() {
@@ -281,7 +281,7 @@ void QuantizationGraph::gpu_search(
     // OPQ's batched query rotation runs in the timed launch, before the search on the same stream
     const auto launch = [&]() {
         if (rotation != nullptr) {
-            opq_rotate_queries<<<opq_rotate_grid(nq, args.dim), opq_rotate_block()>>>(
+            prepare_query_opq<<<prepare_query_opq_grid(nq, args.dim), prepare_query_opq_block()>>>(
                 d_queries.get(), rotation, d_opq_queries.get(), nq, args.dim, static_cast<int>(query_row));
         }
         kernel<<<nq, width, shm_size>>>(args, graph, code, cache);

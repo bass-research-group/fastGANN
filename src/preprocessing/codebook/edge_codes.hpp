@@ -1,7 +1,8 @@
 #pragma once
-// Per-edge codes over a given graph, the indexes of cpu_search's rabitq_edge and pq_edge scorers, free of the
-// third-party headers they use. Each builder encodes every edge u -> v of the graph file against u, stores it with the
-// base vectors and neighbor lists, and writes one index file. Host-only.
+// Per-edge codes over a given graph: the files RabitqEdgeIndex and PQEdgeIndex (index/) load, for the CPU search's
+// rabitq_edge and pq_edge scorers. Free of the third-party headers they use. Each builder encodes every edge u -> v
+// of the graph file against u, stores it with the base vectors and neighbor lists, and writes one index file.
+// Host-only.
 
 #include <string>
 

@@ -1,4 +1,4 @@
-// Shared BSC CPU benchmark driver. All reported times exclude loading and result handling.
+// Benchmark driver of the CPU search. All reported times exclude loading and result handling.
 #include <omp.h>
 
 #include <algorithm>
@@ -17,9 +17,12 @@
 #include "cpu_search/scorers/pq_edge.hpp"
 #include "cpu_search/scorers/rabitq_edge.hpp"
 #include "cpu_search/scorers/rabitq_node.hpp"
-#include "cpu_search/utils.h"
+#include "fastgann/fastgann.hpp"
 #include "index/entry.hpp"
+#include "io/data_io.hpp"
 #include "io/graph_file.hpp"
+#include "io/results.hpp"
+#include "io/vector_file.hpp"
 
 using namespace std;
 using namespace cpu_search;
@@ -107,11 +110,54 @@ Options parse(int argc, char** argv) {
     return o;
 }
 
+// The CSV row of one beam: gpu_fastgann's columns, then the work counters and the code settings.
+struct BeamStats : RunStats {
+    double qps_lo = 0, qps_hi = 0;
+    int64_t total_dc = 0, total_ds = 0, total_extra_dc = 0, total_full_dc = 0, total_iter = 0;
+};
+
+void write_ids(const string& prefix, int beam, const vector<vidType>& ids, const vector<float>& distances) {
+    ofstream out(prefix + "-" + to_string(beam) + ".ids", ios::binary);
+    out.write(reinterpret_cast<const char*>(ids.data()), ids.size() * sizeof(vidType));
+    out.write(reinterpret_cast<const char*>(distances.data()), distances.size() * sizeof(float));
+    out.close();
+    if (!out) throw runtime_error("Cannot write result IDs");
+}
+
+ofstream open_csv(const string& path) {
+    const string header = "TopK,Beam_size,Runtime,Latency,Throughput,Recall,Total_dist_comp,Total_dist_est,"
+                          "Total_extra_dist_comp,Total_full_dist_comp,Total_iter,qps_lo,qps_hi,codes,bits,threads,entry,"
+                          "pruning,threshold";
+    string first;
+    ifstream existing(path);
+    if (getline(existing, first) && first != header) throw runtime_error("Incompatible CSV header in " + path);
+    ofstream out(path, ios::app);
+    if (!out) throw runtime_error("Cannot open CSV " + path);
+    if (first.empty()) out << header << '\n';
+    out << setprecision(12);
+    return out;
+}
+
+// threshold is left empty for the policies that take none
+void append_stats_to_csv(ofstream& out, size_t k, int beam, const BeamStats& stats, const Options& o,
+                         unsigned bits, int threads, vidType entry_point) {
+    static constexpr const char* policies[] = {"estimate", "tail", "ratio", "exact"};
+    const bool thresholded = o.pruning == Pruning::tail || o.pruning == Pruning::ratio;
+    out << k << ',' << beam << ',' << stats.runtime << ',' << stats.latency << ','
+        << stats.throughput << ',' << stats.recall << ',' << stats.total_dc << ',' << stats.total_ds << ','
+        << stats.total_extra_dc << ',' << stats.total_full_dc << ',' << stats.total_iter << ','
+        << stats.qps_lo << ',' << stats.qps_hi << ',' << o.mode << ',' << bits << ',' << threads << ','
+        << entry_point << ',' << policies[int(o.pruning)] << ',';
+    if (thresholded) out << setprecision(6) << o.threshold << setprecision(12);  // as typed, not the float's digits
+    out << endl;
+    if (!out) throw runtime_error("Cannot write CSV");
+}
+
 // Run every beam: an untimed warm-up for recall, IDs and work counters, then timed passes of
 // at least one second each. Output storage is reused across beams and passes.
 template <typename Index, typename Search>
 void run_ann_experiment(const Options& o, SearchInput in, const Index& index, Search search, unsigned bits,
-                        const vidType* groundtruth, size_t dim_gt) {
+                        const int* groundtruth, int dim_gt) {
     using Clock = chrono::steady_clock;
     int actual_threads = 1;
 #pragma omp parallel
@@ -133,9 +179,9 @@ void run_ann_experiment(const Options& o, SearchInput in, const Index& index, Se
     for (int beam : o.beams) {
         in.beam_size = beam;
         const auto run = [&] { search(index, in, all_results.data(), distances.data(), counts.data()); };
-        RunStats stats;
+        BeamStats stats;
         run();
-        stats.recall = compute_avg_recall(all_results.data(), groundtruth, in.n_query, in.K, dim_gt);
+        stats.recall = compute_recall_dedup(all_results.data(), groundtruth, in.n_query, int(in.K), dim_gt) * 100.0;
         if (!o.ids.empty()) write_ids(o.ids, beam, all_results, distances);
         for (const auto& result : counts) {
             stats.total_dc += result.dist_cmps;
@@ -167,7 +213,7 @@ void run_ann_experiment(const Options& o, SearchInput in, const Index& index, Se
         stats.latency = 1000.0 / stats.throughput;
         cout << "beam: " << beam << ", median throughput: " << stats.throughput << " queries/sec, qps_lo: "
              << stats.qps_lo << ", qps_hi: " << stats.qps_hi << ", recall@" << in.K << ": " << stats.recall << endl;
-        if (csv.is_open()) append_stats_to_csv(csv, in.K, beam, stats, o.mode, bits, actual_threads, in.entry_point);
+        if (csv.is_open()) append_stats_to_csv(csv, in.K, beam, stats, o, bits, actual_threads, in.entry_point);
     }
 }
 
@@ -185,35 +231,56 @@ int main(int argc, char** argv) {
     }
     try {
         const Options o = parse(argc, argv);
-        size_t n_query, dim_query, n_gt, dim_gt;
-        const auto query_vectors = read_fvecs(o.query, n_query, dim_query);
-        const auto groundtruth = read_ivecs(o.gt, n_gt, dim_gt);
-        if (n_query != n_gt || dim_gt < size_t(o.k)) throw runtime_error("Queries, ground truth or k do not match");
+        const LoadedVectors<float> queries = load_fvecs<float>(o.query, "queries");
+        const LoadedVectors<int> groundtruth = load_ivecs(o.gt, "ground truth");
+        const size_t n_query = queries.count, dim_query = size_t(queries.dim);
+        const float* query_vectors = queries.values.data();
+        const int* gt = groundtruth.values.data();
+        const int dim_gt = groundtruth.dim;
+        if (n_query == 0 || n_query != groundtruth.count || dim_gt < o.k)
+            throw runtime_error("Queries, ground truth or k do not match");
 
         if (o.mode == "rabitq_edge") {
-            const QuantizationGraph graph(dim_query, o.degree, o.index);
+            const RabitqEdgeIndex graph(dim_query, o.degree, o.index);
             const size_t stride = graph.get_stride();
             const SearchInput in{graph.get_row(0), graph.get_num_nodes(), dim_query, graph.get_neighbors(0), size_t(o.degree),
-                                 query_vectors.data(), n_query, o.entry.value_or(graph.get_entry_point()), size_t(o.k), 0, stride, stride};
-            run_ann_experiment(o, in, graph, search_rabitq_edge, 1, groundtruth.data(), dim_gt);
+                                 query_vectors, n_query, o.entry.value_or(graph.get_entry_point()), size_t(o.k), 0, stride, stride};
+            run_ann_experiment(o, in, graph, search_rabitq_edge, 1, gt, dim_gt);
         } else if (o.mode == "pq_edge") {
-            const PQGraph graph(o.index, dim_query, o.degree);
-            const SearchInput in{graph.get_row(0), graph.n, dim_query, graph.get_neighbors(0), graph.degree, query_vectors.data(), n_query,
+            const PQEdgeIndex graph(o.index, dim_query, o.degree);
+            const SearchInput in{graph.get_row(0), graph.n, dim_query, graph.get_neighbors(0), graph.degree, query_vectors, n_query,
                                  o.entry.value_or(graph.entry), size_t(o.k), 0, graph.stride, graph.stride};
-            run_ann_experiment(o, in, graph, search_pq_edge, 4, groundtruth.data(), dim_gt);
+            run_ann_experiment(o, in, graph, search_pq_edge, 4, gt, dim_gt);
         } else {
-            size_t n, base_dim;
-            const auto base = read_fvecs<HugePageAllocator<float>>(o.base, n, base_dim);
+            fastgann::Vectors vectors;
+            vectors.path = o.base;
+            const BaseRows rows(vectors);
+            const size_t n = rows.count();
             const GraphFile graph(o.graph);
-            if (n != graph.nodes() || dim_query != base_dim) throw runtime_error("Base, graph and query dimensions do not match");
+            if (n != graph.nodes() || dim_query != rows.dim()) throw runtime_error("Base, graph and query dimensions do not match");
+            HugeVector<float> base(n * dim_query);
+#pragma omp parallel for schedule(static)
+            for (size_t i = 0; i < n; ++i) rows.read(i, base.data() + i * dim_query);
             const size_t degree = graph.degree();
-            const HugeVector<vidType> edges(graph.adjacency(), graph.adjacency() + n * degree);
-            if (*max_element(edges.begin(), edges.end()) >= n) throw runtime_error("Invalid neighbor ID in graph");
-            NodeCodes codes;
+            HugeVector<vidType> edges(graph.adjacency(), graph.adjacency() + n * degree);
+            // A padded slot (0xFFFFFFFF) repeats the row's previous neighbor, or the node itself, already visited
+            bool bad_id = false;
+#pragma omp parallel for schedule(static) reduction(|| : bad_id)
+            for (size_t u = 0; u < n; ++u) {
+                vidType* row = edges.data() + u * degree;
+                vidType last = vidType(u);
+                for (size_t j = 0; j < degree; ++j) {
+                    if (row[j] == UINT32_MAX) row[j] = last;
+                    else if (row[j] >= n) bad_id = true;
+                    else last = row[j];
+                }
+            }
+            if (bad_id) throw runtime_error("Invalid neighbor ID in graph");
+            RabitqNodeIndex codes;
             codes.load(o.codebook.c_str(), n, dim_query);
-            const vidType entry_point = o.entry ? *o.entry : compute_entry_point<float>(base.data(), n, dim_query, dim_query * sizeof(float));
-            const SearchInput in{base.data(), n, dim_query, edges.data(), degree, query_vectors.data(), n_query, entry_point, size_t(o.k), 0};
-            run_ann_experiment(o, in, codes, search_rabitq_node, codes.bits, groundtruth.data(), dim_gt);
+            const vidType entry_point = o.entry ? *o.entry : compute_entry_point(rows);
+            const SearchInput in{base.data(), n, dim_query, edges.data(), degree, query_vectors, n_query, entry_point, size_t(o.k), 0};
+            run_ann_experiment(o, in, codes, search_rabitq_node, codes.bits, gt, dim_gt);
         }
     } catch (const exception& e) {
         cerr << "Error: " << e.what() << '\n';
