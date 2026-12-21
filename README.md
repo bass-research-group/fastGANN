@@ -20,7 +20,7 @@ fastGANN is an ultra-fast approximate nearest neighbor search (ANNS) system on G
 
 How fastGANN compares with other GPU ANNS methods (fastGANN's speedup over each, at 95% recall@100):
 
-| Method | Search speed | Scale beyond one GPU | Tuning | Graphs and quantizers |
+| Method | Search speed (our speedup over each) | Scale beyond one GPU | Tuning | Graphs and quantizers |
 |---|---|---|---|---|
 | [CAGRA (cuVS)](https://github.com/NVIDIA/cuvs) | **6.5×** on L40S, 4.4× on H200 (geomean) | Multi-GPU; no out-of-core: OOM on T2I-1B, 4×H200 | Kernel and team size auto-chosen | Own graph (kNN + rank based pruning), degree 64; fp32/VPQ |
 | [PathWeaver](https://github.com/AIS-SNU/PathWeaver) | **5.2×** on L40S, 5.5× on H200 | Multi-GPU; no out-of-core; per-edge codes inflate index: OOM on SIFT100M, 1×A100 | Fixed defaults; best prune ratio and cool-down need a per-dataset sweep | CAGRA graph (degree 64) + per-edge sign vector (1 bit/dim) |
