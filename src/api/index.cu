@@ -37,6 +37,9 @@ template <typename In>
 void convert_row(const std::vector<In>& row, void* dst, DataType storage, size_t i) {
     for (size_t j = 0; j < row.size(); ++j) {
         const float x = static_cast<float>(row[j]);
+        if (std::is_same_v<In, __half> && !std::isfinite(x))
+            throw std::invalid_argument("Expected a finite FP16 value at row " + std::to_string(i) + ", column " +
+                                        std::to_string(j));
         if (storage == DataType::Float32) {
             static_cast<float*>(dst)[j] = x;
         } else if (storage == DataType::Float16) {
@@ -61,10 +64,13 @@ std::unique_ptr<QuantizationGraph> load_graph(const Shard& shard, const Codebook
     auto load = [&](auto&& source) {
         return std::make_unique<QuantizationGraph>(n, dim, degree, shard.graph, codebook, metric, storage, entry, source);
     };
-    if (input == storage) return load(rows);
+    // FP16 input always passes through the row buffer, so NaN and infinity are rejected before they reach a row.
+    if (input == storage && input != DataType::Float16) return load(rows);
 
-    log_info("Converting raw vectors: %s -> %s (%zu -> %zu bytes per vector)\n",
-             dtype_name(input), dtype_name(storage), dim * element_bytes(input), dim * element_bytes(storage));
+    if (input != storage) {
+        log_info("Converting raw vectors: %s -> %s (%zu -> %zu bytes per vector)\n",
+                 dtype_name(input), dtype_name(storage), dim * element_bytes(input), dim * element_bytes(storage));
+    }
     if (input == DataType::Float32 && storage == DataType::Float16) {
         log_warn("FP32 -> FP16 rounds base vectors and may reduce recall\n");
         // Saved cache ranks depend on the original entry. Only this conversion can change it.

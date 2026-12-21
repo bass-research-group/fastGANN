@@ -88,8 +88,7 @@ void QuantizationGraph::gpu_search(
     KernelKey key{};
     key.quant = get_quant();
     key.qbits = get_bits();
-    key.code_dims = get_quant() == QUANT_RBQ && dtype_ == fastgann::DataType::Float32
-        ? node_paddim(static_cast<int>(dim_), get_bits()) : 0;
+    key.code_dims = get_quant() == QUANT_RBQ ? node_paddim(static_cast<int>(dim_), get_bits()) : 0;
     key.degree = degree_;
     key.dtype = dtype_;
     if (delayed) {
@@ -104,12 +103,12 @@ void QuantizationGraph::gpu_search(
                                                         : select_kernel_delayed(key);
     if (kernel == nullptr) {
         log_error("No %s kernel for quant=%s qbits=%d code_dims=%d degree=%d dtype=%s\n", mode,
-                quant_name(key.quant), key.qbits, key.code_dims, key.degree, dtype_name(dtype_));
+                quant_name(key.quant), key.qbits, key.code_dims, degree_, dtype_name(dtype_));
         throw std::runtime_error("Unsupported quantizer, bit width and vector storage combination");
     }
     const char* fetchname = fetch == FETCH_RESIDENT ? "" : delayed ? " (delayed fetch)" : " (direct fetch)";
     log_debug("Kernel: %s%s, quant=%s bits=%d code_dims=%d degree=%d rows=%s %s\n", mode, fetchname,
-             quant_name(key.quant), key.qbits, key.code_dims, key.degree, dtype_name(dtype_),
+             quant_name(key.quant), key.qbits, key.code_dims, degree_, dtype_name(dtype_),
              packed_ ? "packed" : "split");
     const INDEX_T entry_point = compute_entry();
     log_debug("Entry point: %u\n", entry_point);

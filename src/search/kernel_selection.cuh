@@ -54,14 +54,14 @@ static SearchKernel pick_shape(int code_dims, NEXT next) {
  * @brief Whether a combination is compiled.
  *
  * Every width of the quantizers (node_valid) at degree 32, runtime or LONG_DEGREE, fp32, fp16 or uint8 rows; SEARCH_SHAPES
- * for RaBitQ float rows. Every instance serves split slots and packed records (node_load).
+ * for RaBitQ at every row type. Every instance serves split slots and packed records (node_load).
  * CODEDIM and DEGREE are 0 for runtime.
  */
 template <QuantType QUANT, int BITS, int CODEDIM, int DEGREE, fastgann::DataType TYPE>
 static constexpr bool compiled() {
     if (DEGREE != 0 && DEGREE != 32 && DEGREE != LONG_DEGREE) return false;
     if constexpr (CODEDIM != 0) {
-        if (QUANT != QUANT_RBQ || TYPE != fastgann::DataType::Float32) return false;
+        if (QUANT != QUANT_RBQ) return false;
         bool shaped = false;
         for (const auto& shape : SEARCH_SHAPES) shaped |= shape[0] == BITS && shape[1] == CODEDIM;
         if (!shaped) return false;
@@ -88,10 +88,10 @@ static SearchKernel instance() {
 /**
  * @brief Select the kernel of a key: exact, then with a runtime code dimension, then with a runtime degree as well;
  * nullptr when no compiled combination fits. Degrees above SHORT_DEGREE_MAX map to the LONG_DEGREE kernel, the others
- * except 32 to the runtime-degree one.
+ * except 32 to the runtime-degree one. The key is left as the kernel chosen, so a log reports the fallback.
  */
 template <Fetch FETCH = FETCH_RESIDENT>
-static SearchKernel select_kernel(KernelKey key) {
+static SearchKernel select_kernel(KernelKey& key) {
     if (key.degree > SHORT_DEGREE_MAX) {
         key.degree = LONG_DEGREE;
     } else if (key.degree != 32) {
@@ -122,6 +122,6 @@ static SearchKernel select_kernel(KernelKey key) {
 
 // select_kernel for each fetch mode, each compiled in its own file (select_resident.cu, select_direct.cu,
 // select_delayed.cu), so the three build in parallel.
-SearchKernel select_kernel_resident(KernelKey key);
-SearchKernel select_kernel_direct(KernelKey key);
-SearchKernel select_kernel_delayed(KernelKey key);
+SearchKernel select_kernel_resident(KernelKey& key);
+SearchKernel select_kernel_direct(KernelKey& key);
+SearchKernel select_kernel_delayed(KernelKey& key);

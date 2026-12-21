@@ -108,6 +108,24 @@ python3 plot.py
 
 Save the graph, codebook and cache rank for reuse. A fixed-degree graph file starts with a `uint32` node count and a `uint32` degree, followed by node count × degree `uint32` neighbor IDs, with `0xFFFFFFFF` filling the rows of nodes with fewer neighbors. Keep the graph, base vectors and codebook in the same node order. A load without a saved codebook builds one using `GpuLoadParams::codebook`. An out-of-core shard builds a cache rank using `GpuLoadParams::cache.rank` when no saved rank is supplied.
 
+### Choose the raw vector precision
+
+By default, the index keeps the input dtype. For a smaller index, load an existing FP32 dataset into FP16 storage.
+
+```python
+import fastgann as fg
+
+base = fg.Vectors("base.fvecs")
+params = fg.GpuLoadParams(dtype=fg.DataType.Float16)
+index = fg.GpuIndex.load(base, "base.graph", "base.codebook", params)
+```
+
+The C++ equivalent is `params.dtype = fastgann::DataType::Float16`. The benchmark accepts `-dtype auto|fp32|fp16|uint8`. Conversion runs once at load time, one row at a time. The graph, codebook and cache rank can be reused. Unsaved codebooks and the graph entry point use the original values. Queries, distance accumulation and returned distances stay FP32. FP16 halves the raw vector payload, but rounding can change traversal and recall. Use FP32 when small score differences matter.
+
+`Vectors.type` describes the source. File paths infer `.fvecs` (FP32), `.hvecs` (IEEE binary16) and `.bvecs` (UINT8). Each row starts with an int32 dimension followed by that many elements. Python also accepts contiguous two-dimensional NumPy arrays of these types. For C++ pointers set `Vectors::type` to match the actual buffer, which defaults to FP32. All shards must share the input type.
+
+FP32 to FP16 conversion requires finite values in [−65504, 65504]. Conversion to UINT8 requires integer values in [0, 255]. UINT8 values are exact in either floating-point format. For conversion details, enable info logging with `fg.set_log_level(fg.LogLevel.info)`.
+
 ## 🔧 Parameters
 
 The C++ and Python APIs use the same parameter defaults.
@@ -154,6 +172,7 @@ The C++ and Python APIs use the same parameter defaults.
 
 | Field | Default | Description |
 |---|---|---|
+| `dtype` | `Auto` | Raw storage for every shard. Choose `Float16`, `Float32` or `Uint8` to override the input type. |
 | `devices` | empty list | An empty list selects all visible GPUs. Shard i runs on `devices[i % devices.size()]`. |
 | `placement` | `InMemory` | `InMemory` or `OutOfCore`; a shard that does not fit in GPU memory loads out-of-core anyway |
 | `cache.cache_gib` | `MAX_CACHE` | Positive size in GiB for cached raw vectors and adjacency lists. `MAX_CACHE` uses the memory left after codes, cache metadata and search buffers, keeping 512 MiB free. |
