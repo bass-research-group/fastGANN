@@ -43,7 +43,7 @@ struct ThetaSearch {
     QuantType family;
     int num_queries;
     bool long_lists;   // whether the parents' lists take dynamic shared memory (long_lists_offset)
-    bool trace = false;  // LoadParams::theta_trace: print the width choice, every candidate and the prediction
+    bool trace = false;  // GpuLoadParams::theta_trace: print the width choice, every candidate and the prediction
 };
 
 /**

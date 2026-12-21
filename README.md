@@ -94,11 +94,11 @@ python3 plot.py
 | Codebook | Quantizes the base vectors into RaBitQ, TurboQuant, PQ or OPQ codes | `build_codebook(vectors, path, params)` | `.codebook` |
 | Cache rank | Orders the nodes an out-of-core GPU cache holds first; out-of-core only | `build_cache_rank(vectors, graph, path, params)` | `.hubrank` |
 | Edge index | Codes every edge of a graph for the CPU search; CPU search only ([guide](tools/CPU_SEARCH.md)) | `build_edge_index(vectors, graph, path, params)` | `.index` |
-| Load | Places each shard on its GPU, in memory or out-of-core | `Index::load(shards, params)` | `Index` |
+| Load | Places each shard on its GPU, in memory or out-of-core | `GpuIndex::load(shards, params)` | `GpuIndex` |
 | Search | Searches a batch of queries for the `k` nearest neighbors per query | `index.search(queries, nq, params, ids, dists)` | IDs and distances |
 | Evaluate | Reads the queries and ground truth, and computes Recall@k | `read_vectors`, `read_groundtruth`, `recall` | Recall@k in percent |
 
-Save the graph, codebook and cache rank for reuse. A fixed-degree graph file starts with a `uint32` node count and a `uint32` degree, followed by node count × degree `uint32` neighbor IDs, with `0xFFFFFFFF` filling the rows of nodes with fewer neighbors. Keep the graph, base vectors and codebook in the same node order. A load without a saved codebook builds one using `LoadParams::codebook`. An out-of-core shard builds a cache rank using `LoadParams::cache.rank` when no saved rank is supplied.
+Save the graph, codebook and cache rank for reuse. A fixed-degree graph file starts with a `uint32` node count and a `uint32` degree, followed by node count × degree `uint32` neighbor IDs, with `0xFFFFFFFF` filling the rows of nodes with fewer neighbors. Keep the graph, base vectors and codebook in the same node order. A load without a saved codebook builds one using `GpuLoadParams::codebook`. An out-of-core shard builds a cache rank using `GpuLoadParams::cache.rank` when no saved rank is supplied.
 
 ## 🔧 Parameters
 
@@ -126,7 +126,7 @@ The C++ and Python APIs use the same parameter defaults.
 | `subspaces` | 0 | `PQ` and `OPQ` need it: a multiple of 32 for 4 bits or 16 for 8 bits, at most the dimension. The search keeps a table of about 2<sup>bits</sup> × `subspaces` bytes in GPU shared memory; a table too large for the GPU fails with a message to use fewer subspaces. |
 | `metric` | `L2` | `L2` or `InnerProduct` |
 
-`CacheRankParams` (`build_cache_rank`, and `LoadParams::cache.rank`)
+`CacheRankParams` (`build_cache_rank`, and `GpuLoadParams::cache.rank`)
 
 | Field | Default | Description |
 |---|---|---|
@@ -142,7 +142,7 @@ The C++ and Python APIs use the same parameter defaults.
 | `quantizer` | `RaBitQ` | `RaBitQ`, 1 bit per dimension of each edge, or `PQ`, 4 bits per 4 dimensions |
 | `threads` | 0 | CPU threads, 0 for all |
 
-`LoadParams` (`Index::load`)
+`GpuLoadParams` (`GpuIndex::load`)
 
 | Field | Default | Description |
 |---|---|---|
@@ -155,7 +155,7 @@ The C++ and Python APIs use the same parameter defaults.
 | `theta_trace` | false | Print the theta planner’s choices at each search. |
 | `cache_trace` | false | Print the cache size and, at each search, the cache counters. |
 
-`SearchParams` (`Index::search`)
+`GpuSearchParams` (`GpuIndex::search`)
 
 | Field | Default | Description |
 |---|---|---|

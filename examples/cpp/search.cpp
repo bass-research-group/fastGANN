@@ -19,7 +19,7 @@ int main(int argc, char** argv) try {
     const auto queries = fastgann::read_vectors(sift::query_path);
     const auto truth = fastgann::read_groundtruth(sift::truth_path);
     fastgann::Shard shard{.vectors = sift::base(), .graph = sift::graph_path(), .codebook = sift::codebook_path()};
-    fastgann::LoadParams load_params;
+    fastgann::GpuLoadParams load_params;
     if (out_of_core) {
         shard.cache_rank = sift::cache_rank_path();
         load_params.placement = fastgann::Placement::OutOfCore;  // keep raw vectors and lists in host memory
@@ -28,7 +28,7 @@ int main(int argc, char** argv) try {
         load_params.cache.rank = sift::cache_rank_params();      // the rule the saved rank was built with
     }
     std::printf("Loading %s and %s\n", shard.graph.c_str(), shard.codebook.c_str());
-    auto index = fastgann::Index::load({shard}, load_params);
+    auto index = fastgann::GpuIndex::load({shard}, load_params);
     if (queries.dim != index.dim()) throw std::runtime_error("Query and base dimensions differ");
     std::printf("Placement: %s\n", index.placement() == fastgann::Placement::OutOfCore ? "out-of-core" : "in memory");
 
@@ -41,7 +41,7 @@ int main(int argc, char** argv) try {
     if (csv == nullptr) throw std::runtime_error("Cannot write " + sift::csv_path);
     std::fprintf(csv, "k,beam,recall,qps\n");
     for (int beam : beams) {
-        fastgann::SearchParams params;
+        fastgann::GpuSearchParams params;
         params.k = k;         // results per query
         params.beam = beam;   // beam size, at least k
         params.warmup = 2;    // untimed searches first

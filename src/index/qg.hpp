@@ -262,9 +262,9 @@ public:
     /** @brief Untimed launches, then timed launches whose median is the search time (timed_search). */
     int warmup = 2;
     int repeat = 3;
-    /** @brief Print the theta planner's width choice, candidates and prediction (LoadParams::theta_trace). */
+    /** @brief Print the theta planner's width choice, candidates and prediction (GpuLoadParams::theta_trace). */
     bool theta_trace = false;
-    /** @brief Print the cache size and, per search, its counters and list buffer (LoadParams::cache_trace). */
+    /** @brief Print the cache size and, per search, its counters and list buffer (GpuLoadParams::cache_trace). */
     bool cache_trace = false;
 
     /**

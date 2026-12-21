@@ -1,6 +1,6 @@
 # Cache rank: which nodes an out-of-core cache holds
 
-An out-of-core `Index::load` fills each GPU's cache with the nodes its cache rank puts first: each cached slot holds
+An out-of-core `GpuIndex::load` fills each GPU's cache with the nodes its cache rank puts first: each cached slot holds
 that node's raw vector and adjacency list, and a miss is read from mapped host memory. The rank is built in memory at
 load when a shard has no saved rank, or saved ahead of time as a `.hubrank` file.
 

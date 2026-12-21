@@ -1,4 +1,4 @@
-// The C++ API of include/fastgann/fastgann.hpp for an Index: loading shards (codebooks and cache ranks built when
+// The C++ API of include/fastgann/fastgann.hpp for a GpuIndex: loading shards (codebooks and cache ranks built when
 // not saved), placement on the GPUs, the search over every shard (index/qg.cu) and the merge.
 #include "fastgann/fastgann.hpp"
 
@@ -47,8 +47,8 @@ double gib(double bytes) { return bytes / 1073741824.0; }
 
 }  // namespace
 
-/** @brief State of an Index: the shards' indexes and GPUs, the global id offsets and the merge buffers. */
-struct Index::Impl {
+/** @brief State of a GpuIndex: the shards' indexes and GPUs, the global id offsets and the merge buffers. */
+struct GpuIndex::Impl {
     std::vector<std::unique_ptr<QuantizationGraph>> graphs;  // per shard, on its GPU
     std::vector<int> devices;             // per shard
     std::vector<Placement> placements;    // per shard
@@ -68,18 +68,18 @@ struct Index::Impl {
     ~Impl() { drop_merge(gpu_merged); }
 };
 
-Index::Index(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
-Index::Index(Index&&) noexcept = default;
-Index& Index::operator=(Index&&) noexcept = default;
-Index::~Index() = default;
+GpuIndex::GpuIndex(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+GpuIndex::GpuIndex(GpuIndex&&) noexcept = default;
+GpuIndex& GpuIndex::operator=(GpuIndex&&) noexcept = default;
+GpuIndex::~GpuIndex() = default;
 
 // Public API below: see fastgann.hpp.
-Index Index::load(const Vectors& vectors, const std::string& graph, const std::string& codebook,
-                  const LoadParams& params) {
+GpuIndex GpuIndex::load(const Vectors& vectors, const std::string& graph, const std::string& codebook,
+                  const GpuLoadParams& params) {
     return load(std::vector<Shard>{Shard{vectors, graph, codebook, {}}}, params);
 }
 
-Index Index::load(const std::vector<Shard>& shards, const LoadParams& params) {
+GpuIndex GpuIndex::load(const std::vector<Shard>& shards, const GpuLoadParams& params) {
     if (shards.empty()) throw std::invalid_argument("No shards to load");
     auto impl = std::make_unique<Impl>();
     Impl& x = *impl;
@@ -143,7 +143,7 @@ Index Index::load(const std::vector<Shard>& shards, const LoadParams& params) {
         try {
             images[s] = codebook_image(shards[s].vectors, params.codebook);
         } catch (const std::exception& e) {
-            throw std::runtime_error(x.tag(s) + "Index load failed: " + e.what());
+            throw std::runtime_error(x.tag(s) + "GpuIndex load failed: " + e.what());
         }
     }
     x.placements.assign(count, Placement::InMemory);
@@ -191,7 +191,7 @@ Index Index::load(const std::vector<Shard>& shards, const LoadParams& params) {
         }
     }
     for (size_t s = 0; s < count; ++s) {
-        if (!errors[s].empty()) throw std::runtime_error(x.tag(s) + "Index load failed: " + errors[s]);
+        if (!errors[s].empty()) throw std::runtime_error(x.tag(s) + "GpuIndex load failed: " + errors[s]);
     }
     // an out-of-core shard without a saved rank builds it now, one shard at a time so each uses every thread
     for (size_t s = 0; s < count; ++s) {
@@ -200,7 +200,7 @@ Index Index::load(const std::vector<Shard>& shards, const LoadParams& params) {
         try {
             x.graphs[s]->build_cache_order();
         } catch (const std::exception& e) {
-            throw std::runtime_error(x.tag(s) + "Index load failed: " + e.what());
+            throw std::runtime_error(x.tag(s) + "GpuIndex load failed: " + e.what());
         }
     }
 
@@ -216,10 +216,10 @@ Index Index::load(const std::vector<Shard>& shards, const LoadParams& params) {
         log_info("Merge: CPU (%zu shards on %zu GPUs; the GPU merge needs shard i on GPU i)\n", count, distinct.size());
     }
     x.plans.resize(count);
-    return Index(std::move(impl));
+    return GpuIndex(std::move(impl));
 }
 
-void Index::search(const float* queries, size_t nq, const SearchParams& params, uint32_t* ids, float* dists,
+void GpuIndex::search(const float* queries, size_t nq, const GpuSearchParams& params, uint32_t* ids, float* dists,
                    SearchStats* stats) {
     Impl& x = *impl_;
     const int k = params.k;
@@ -306,12 +306,12 @@ void Index::search(const float* queries, size_t nq, const SearchParams& params, 
     }
 }
 
-size_t Index::size() const { return impl_->total; }
-size_t Index::dim() const { return impl_->dim; }
-int Index::degree() const { return impl_->degree; }
-bool Index::inner_product() const { return impl_->metric == METRIC_IP; }
-size_t Index::shards() const { return impl_->graphs.size(); }
-Placement Index::placement(size_t shard) const { return impl_->placements.at(shard); }
+size_t GpuIndex::size() const { return impl_->total; }
+size_t GpuIndex::dim() const { return impl_->dim; }
+int GpuIndex::degree() const { return impl_->degree; }
+bool GpuIndex::inner_product() const { return impl_->metric == METRIC_IP; }
+size_t GpuIndex::shards() const { return impl_->graphs.size(); }
+Placement GpuIndex::placement(size_t shard) const { return impl_->placements.at(shard); }
 
 void set_log_level(LogLevel level) { log_level() = level; }
 

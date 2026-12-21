@@ -9,7 +9,7 @@
 
 /**
  * @brief The public console levels (fastgann::LogLevel), set with fastgann::set_log_level. The theta planner and
- * cache traces (LoadParams::theta_trace, cache_trace) print independently of the level.
+ * cache traces (GpuLoadParams::theta_trace, cache_trace) print independently of the level.
  */
 using fastgann::LogLevel;
 

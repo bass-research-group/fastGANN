@@ -8,7 +8,7 @@ typedef uint32_t INDEX_T;
 /** @brief Distance type of the search and its results. */
 typedef float DISTANCE_T;
 
-/** @brief Slots, in seconds, of a shard's TIMER_COUNT consecutive entries in Index::search's elapsed array. */
+/** @brief Slots, in seconds, of a shard's TIMER_COUNT consecutive entries in GpuIndex::search's elapsed array. */
 enum Timer : int { TIMER_QUERY_TRANSFER = 0, TIMER_SEARCH = 1, TIMER_RESULT_COPY = 2, TIMER_COUNT = 3 };
 
 /**

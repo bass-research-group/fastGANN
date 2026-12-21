@@ -84,10 +84,10 @@ struct PythonShard {
     std::string cache_rank;
 };
 
-struct PythonIndex {
-    explicit PythonIndex(fg::Index index) : value(std::move(index)) {}
+struct PythonGpuIndex {
+    explicit PythonGpuIndex(fg::GpuIndex index) : value(std::move(index)) {}
 
-    fg::Index value;
+    fg::GpuIndex value;
     std::mutex search_mutex;
 };
 
@@ -221,39 +221,40 @@ PYBIND11_MODULE(_fastgann, m) {
         .def_readwrite("miss", &fg::CacheConfig::miss)
         .def_readwrite("rank", &fg::CacheConfig::rank);
 
-    const fg::LoadParams load_defaults;
-    py::class_<fg::LoadParams>(m, "LoadParams")
+    const fg::GpuLoadParams load_defaults;
+    py::class_<fg::GpuLoadParams>(m, "GpuLoadParams")
         .def(py::init([](std::vector<int> devices, const fg::CodebookParams& codebook, fg::Placement placement,
                          const fg::CacheConfig& cache, bool theta_trace, bool cache_trace) {
-            return fg::LoadParams{std::move(devices), codebook, placement, cache, theta_trace, cache_trace};
+            return fg::GpuLoadParams{std::move(devices), codebook, placement, cache, theta_trace, cache_trace};
         }), py::arg("devices") = load_defaults.devices, py::arg("codebook") = load_defaults.codebook,
             py::arg("placement") = load_defaults.placement, py::arg("cache") = load_defaults.cache,
             py::arg("theta_trace") = load_defaults.theta_trace, py::arg("cache_trace") = load_defaults.cache_trace)
-        .def("__repr__", [](const fg::LoadParams& params) {
-            return py::str("LoadParams(devices={}, codebook={!r}, placement={}, cache={!r}, theta_trace={}, cache_trace={})")
+        .def("__repr__", [](const fg::GpuLoadParams& params) {
+            return py::str("GpuLoadParams(devices={}, codebook={!r}, placement={}, cache={!r}, theta_trace={}, "
+                           "cache_trace={})")
                 .format(params.devices, params.codebook, params.placement, params.cache, params.theta_trace, params.cache_trace);
         })
-        .def_readwrite("devices", &fg::LoadParams::devices)
-        .def_readwrite("codebook", &fg::LoadParams::codebook)
-        .def_readwrite("placement", &fg::LoadParams::placement)
-        .def_readwrite("cache", &fg::LoadParams::cache)
-        .def_readwrite("theta_trace", &fg::LoadParams::theta_trace)
-        .def_readwrite("cache_trace", &fg::LoadParams::cache_trace);
+        .def_readwrite("devices", &fg::GpuLoadParams::devices)
+        .def_readwrite("codebook", &fg::GpuLoadParams::codebook)
+        .def_readwrite("placement", &fg::GpuLoadParams::placement)
+        .def_readwrite("cache", &fg::GpuLoadParams::cache)
+        .def_readwrite("theta_trace", &fg::GpuLoadParams::theta_trace)
+        .def_readwrite("cache_trace", &fg::GpuLoadParams::cache_trace);
 
-    const fg::SearchParams search_defaults;
-    py::class_<fg::SearchParams>(m, "SearchParams")
+    const fg::GpuSearchParams search_defaults;
+    py::class_<fg::GpuSearchParams>(m, "GpuSearchParams")
         .def(py::init([](int k, int beam, int warmup, int repeat) {
-            return fg::SearchParams{k, beam, warmup, repeat};
+            return fg::GpuSearchParams{k, beam, warmup, repeat};
         }), py::arg("k") = search_defaults.k, py::arg("beam") = search_defaults.beam,
             py::arg("warmup") = search_defaults.warmup, py::arg("repeat") = search_defaults.repeat)
-        .def("__repr__", [](const fg::SearchParams& params) {
-            return py::str("SearchParams(k={}, beam={}, warmup={}, repeat={})")
+        .def("__repr__", [](const fg::GpuSearchParams& params) {
+            return py::str("GpuSearchParams(k={}, beam={}, warmup={}, repeat={})")
                 .format(params.k, params.beam, params.warmup, params.repeat);
         })
-        .def_readwrite("k", &fg::SearchParams::k)
-        .def_readwrite("beam", &fg::SearchParams::beam)
-        .def_readwrite("warmup", &fg::SearchParams::warmup)
-        .def_readwrite("repeat", &fg::SearchParams::repeat);
+        .def_readwrite("k", &fg::GpuSearchParams::k)
+        .def_readwrite("beam", &fg::GpuSearchParams::beam)
+        .def_readwrite("warmup", &fg::GpuSearchParams::warmup)
+        .def_readwrite("repeat", &fg::GpuSearchParams::repeat);
 
     py::class_<fg::SearchStats>(m, "SearchStats")
         .def_readonly("seconds", &fg::SearchStats::seconds)
@@ -311,8 +312,8 @@ PYBIND11_MODULE(_fastgann, m) {
         fg::build_edge_index(vectors.value, graph, path, params);
     }, py::arg("vectors"), py::arg("graph"), py::arg("path"), py::arg("params") = fg::EdgeIndexParams{});
 
-    py::class_<PythonIndex>(m, "Index")
-        .def_static("load", [](const std::vector<PythonShard>& shards, fg::LoadParams params) {
+    py::class_<PythonGpuIndex>(m, "GpuIndex")
+        .def_static("load", [](const std::vector<PythonShard>& shards, fg::GpuLoadParams params) {
             std::vector<fg::Shard> native;
             native.reserve(shards.size());
             for (const auto& shard : shards) {
@@ -320,14 +321,14 @@ PYBIND11_MODULE(_fastgann, m) {
             }
             // The converted shards own any NumPy inputs until the native copies finish.
             py::gil_scoped_release release;
-            return std::make_unique<PythonIndex>(fg::Index::load(native, params));
-        }, py::arg("shards"), py::arg("params") = fg::LoadParams{})
+            return std::make_unique<PythonGpuIndex>(fg::GpuIndex::load(native, params));
+        }, py::arg("shards"), py::arg("params") = fg::GpuLoadParams{})
         .def_static("load", [](const PythonVectors vectors, const std::string& graph, const std::string& codebook,
-                               fg::LoadParams params) {
+                               fg::GpuLoadParams params) {
             py::gil_scoped_release release;
-            return std::make_unique<PythonIndex>(fg::Index::load(vectors.value, graph, codebook, params));
-        }, py::arg("vectors"), py::arg("graph"), py::arg("codebook"), py::arg("params") = fg::LoadParams{})
-        .def("search", [](PythonIndex& index, py::handle input, fg::SearchParams params) {
+            return std::make_unique<PythonGpuIndex>(fg::GpuIndex::load(vectors.value, graph, codebook, params));
+        }, py::arg("vectors"), py::arg("graph"), py::arg("codebook"), py::arg("params") = fg::GpuLoadParams{})
+        .def("search", [](PythonGpuIndex& index, py::handle input, fg::GpuSearchParams params) {
             const auto queries = matrix<float>(input, "queries", "float32");
             if (static_cast<size_t>(queries.shape(1)) != index.value.dim()) {
                 throw std::invalid_argument("queries must have " + std::to_string(index.value.dim()) + " columns");
@@ -353,12 +354,12 @@ PYBIND11_MODULE(_fastgann, m) {
             }
             return py::make_tuple(std::move(ids), std::move(dists), std::move(stats));
         }, py::arg("queries"), py::arg("params"))
-        .def_property_readonly("size", [](const PythonIndex& index) { return index.value.size(); })
-        .def_property_readonly("dim", [](const PythonIndex& index) { return index.value.dim(); })
-        .def_property_readonly("degree", [](const PythonIndex& index) { return index.value.degree(); })
-        .def_property_readonly("inner_product", [](const PythonIndex& index) { return index.value.inner_product(); })
-        .def_property_readonly("shards", [](const PythonIndex& index) { return index.value.shards(); })
-        .def("placement", [](const PythonIndex& index, size_t shard) { return index.value.placement(shard); },
+        .def_property_readonly("size", [](const PythonGpuIndex& index) { return index.value.size(); })
+        .def_property_readonly("dim", [](const PythonGpuIndex& index) { return index.value.dim(); })
+        .def_property_readonly("degree", [](const PythonGpuIndex& index) { return index.value.degree(); })
+        .def_property_readonly("inner_product", [](const PythonGpuIndex& index) { return index.value.inner_product(); })
+        .def_property_readonly("shards", [](const PythonGpuIndex& index) { return index.value.shards(); })
+        .def("placement", [](const PythonGpuIndex& index, size_t shard) { return index.value.placement(shard); },
              py::arg("shard") = 0);
 
     m.def("read_vectors", [](const std::string& path) { return rows_array(fg::read_vectors(path)); }, py::arg("path"));

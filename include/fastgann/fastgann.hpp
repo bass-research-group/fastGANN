@@ -63,7 +63,7 @@ inline constexpr double MAX_CACHE = std::numeric_limits<double>::infinity();
 struct Vectors {
     /** @brief A .fvecs (Float32) or .bvecs (Uint8) file: each row an int32 dimension, then dim values. */
     std::string path;
-    /** @brief n x dim row-major vectors of the given type; read during Index::load only. */
+    /** @brief n x dim row-major vectors of the given type; read during GpuIndex::load only. */
     const void* data = nullptr;
     size_t n = 0, dim = 0;                // with data; read from the file with path
     /** @brief Element type of the file or the data; every shard of an index uses the same type. */
@@ -81,7 +81,7 @@ struct Shard {
     std::string graph;
     /**
      * @brief Saved codebook of these vectors, optional. Its header decides the quantizer, bits, subspaces and metric;
-     * without one the load builds a codebook under LoadParams::codebook.
+     * without one the load builds a codebook under GpuLoadParams::codebook.
      */
     std::string codebook;
     /** @brief Saved cache rank of this graph, optional; an out-of-core load without one builds it. */
@@ -170,8 +170,8 @@ struct CacheConfig {
     CacheRankParams rank;                 // rule of the cache rank; a saved rank must follow the same rule
 };
 
-/** @brief How Index::load places the shards on the GPUs. */
-struct LoadParams {
+/** @brief How GpuIndex::load places the shards on the GPUs. */
+struct GpuLoadParams {
     std::vector<int> devices;             // empty: every visible GPU; shard i runs on devices[i % devices.size()]
     CodebookParams codebook;              // used only for a shard without a saved codebook
     /** @brief Requested placement of every shard; a shard that does not fit in memory loads out-of-core anyway. */
@@ -181,8 +181,8 @@ struct LoadParams {
     bool cache_trace = false;             // print the cache size and, at each search, its counters
 };
 
-/** @brief Parameters of one Index::search. */
-struct SearchParams {
+/** @brief Parameters of one GpuIndex::search. */
+struct GpuSearchParams {
     /** @brief Results per query, 1 <= k <= beam. */
     int k = 10;
     /** @brief Beam size of the graph search; a wider beam raises recall and search time. */
@@ -206,9 +206,9 @@ struct SearchStats {
  *
  * Create it with load. Node i of shard s has the global id i plus the total size of shards 0 .. s - 1. With two or
  * more shards and shard i on GPU i for every i, the per-shard results merge on the GPUs; otherwise they merge on the
- * host. An Index is movable, not copyable, and frees its GPU memory when destroyed.
+ * host. A GpuIndex is movable, not copyable, and frees its GPU memory when destroyed.
  */
-class Index {
+class GpuIndex {
 public:
     /**
      * @brief Load the shards, each on its GPU, deciding in-memory or out-of-core per shard.
@@ -223,20 +223,20 @@ public:
      * @throws std::invalid_argument on inconsistent shards or parameters, std::runtime_error on a file, CUDA or
      * memory error
      */
-    static Index load(const std::vector<Shard>& shards, const LoadParams& params = {});
+    static GpuIndex load(const std::vector<Shard>& shards, const GpuLoadParams& params = {});
     /**
      * @brief Load a single shard, as load({{vectors, graph, codebook}}, params): an empty codebook is built, and
      * out-of-core, the cache rank is built at load.
      */
-    static Index load(const Vectors& vectors, const std::string& graph, const std::string& codebook,
-                      const LoadParams& params = {});
+    static GpuIndex load(const Vectors& vectors, const std::string& graph, const std::string& codebook,
+                      const GpuLoadParams& params = {});
 
     /**
      * @brief Search nq queries for the k nearest of every shard, merged into global ids.
      *
      * Each query's results come nearest first; slots past the last result found hold UINT32_MAX and FLT_MAX.
      * Inner-product distances come back negated, so smaller is nearer under both metrics. One search at a time per
-     * Index.
+     * GpuIndex.
      *
      * @param queries nq x dim floats on the host, also for a Uint8 index
      * @param nq number of queries, below 2^31
@@ -246,7 +246,7 @@ public:
      * @throws std::invalid_argument when k < 1, beam < k or nq is too large, std::runtime_error when a shard's search
      * fails
      */
-    void search(const float* queries, size_t nq, const SearchParams& params, uint32_t* ids, float* dists,
+    void search(const float* queries, size_t nq, const GpuSearchParams& params, uint32_t* ids, float* dists,
                 SearchStats* stats = nullptr);
 
     size_t size() const;                  // nodes over all shards
@@ -258,13 +258,13 @@ public:
      * the last shard. */
     Placement placement(size_t shard = 0) const;
 
-    Index(Index&&) noexcept;
-    Index& operator=(Index&&) noexcept;
-    ~Index();
+    GpuIndex(GpuIndex&&) noexcept;
+    GpuIndex& operator=(GpuIndex&&) noexcept;
+    ~GpuIndex();
 
 private:
     struct Impl;
-    explicit Index(std::unique_ptr<Impl> impl);
+    explicit GpuIndex(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
 };
 
@@ -286,7 +286,7 @@ void build_codebook(const Vectors& vectors, const std::string& path, const Codeb
  *
  * The file records the method, the rule and the graph's shape and file size, and for HopDegreePath the entry point,
  * which comes from the base vectors as at search; a load throws when any of them differ from the graph, the entry
- * point or LoadParams::cache.rank. The file is written under a temporary name and renamed, so a failed build leaves
+ * point or GpuLoadParams::cache.rank. The file is written under a temporary name and renamed, so a failed build leaves
  * no partial rank.
  *
  * @param vectors the base vectors the graph was built on, in its id order; read for HopDegreePath only
@@ -357,7 +357,7 @@ struct Rows {
 };
 
 /**
- * @brief Read a .fvecs or .bvecs file (by its extension) as floats, e.g. the queries of Index::search.
+ * @brief Read a .fvecs or .bvecs file (by its extension) as floats, e.g. the queries of GpuIndex::search.
  *
  * @param path a .fvecs file (rows of an int32 dimension, then dim floats) or a .bvecs file (dim uint8 values)
  * @throws std::runtime_error when the file cannot be read or its rows are not all of one dimension
@@ -376,7 +376,7 @@ Rows<uint32_t> read_groundtruth(const std::string& path);
  *
  * A result id repeated within a query counts once.
  *
- * @param ids nq x k result ids, as Index::search returns them
+ * @param ids nq x k result ids, as GpuIndex::search returns them
  * @param groundtruth at least nq rows of at least k ids
  * @throws std::invalid_argument when k < 1 or groundtruth has fewer than nq rows or fewer than k ids per row
  */

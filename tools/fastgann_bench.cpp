@@ -369,7 +369,7 @@ int main(int argc, char** argv) {
             if (!cfg.cache_preloads.empty()) item.cache_rank = cfg.cache_preloads[shard];
             shards.push_back(std::move(item));
         }
-        fastgann::LoadParams params;
+        fastgann::GpuLoadParams params;
         params.codebook = cfg.codebook;
         params.placement = cfg.cache != 0.0 ? fastgann::Placement::OutOfCore : fastgann::Placement::InMemory;
         params.cache.cache_gib = cfg.cache < 0.0 ? fastgann::MAX_CACHE : cfg.cache;
@@ -378,7 +378,7 @@ int main(int argc, char** argv) {
                                                                  : fastgann::CacheRankMethod::HopDegreePath;
         params.theta_trace = cfg.theta_trace;
         params.cache_trace = cfg.cache_trace;
-        fastgann::Index index = fastgann::Index::load(shards, params);
+        fastgann::GpuIndex index = fastgann::GpuIndex::load(shards, params);
         if (cfg.degree != 0 && index.degree() != cfg.degree) {
             log_error("The graphs have degree %d, not %d\n", index.degree(), cfg.degree);
             return 1;
@@ -397,7 +397,7 @@ int main(int argc, char** argv) {
             std::vector<uint32_t> ids(nq * topk);
             std::vector<float> dists(nq * topk);
             fastgann::SearchStats stats;
-            const fastgann::SearchParams params{topk, beam, cfg.warmup, cfg.repeat};
+            const fastgann::GpuSearchParams params{topk, beam, cfg.warmup, cfg.repeat};
             index.search(query_vectors.values.data(), nq, params, ids.data(), dists.data(), &stats);
 
             // the search time reported is the slowest shard's; transfers and the merge are listed at debug

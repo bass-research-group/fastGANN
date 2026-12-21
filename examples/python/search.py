@@ -16,7 +16,7 @@ def main():
     queries = fastgann.read_vectors(sift.query_path)
     truth = fastgann.read_groundtruth(sift.truth_path)
     shard = fastgann.Shard(sift.base(), sift.graph_path(), sift.codebook_path())
-    load_params = fastgann.LoadParams()
+    load_params = fastgann.GpuLoadParams()
     if out_of_core:
         shard.cache_rank = sift.cache_rank_path()
         load_params.placement = fastgann.Placement.OutOfCore  # keep raw vectors and lists in host memory
@@ -25,7 +25,7 @@ def main():
         load_params.cache.rank = sift.cache_rank_params()     # the rule the saved rank was built with
 
     print(f"Loading {shard.graph} and {shard.codebook}")
-    index = fastgann.Index.load([shard], load_params)
+    index = fastgann.GpuIndex.load([shard], load_params)
     if queries.shape[1] != index.dim:
         raise RuntimeError("Query and base dimensions differ")
     placement = "out-of-core" if index.placement() == fastgann.Placement.OutOfCore else "in memory"
@@ -40,7 +40,7 @@ def main():
     with csv:
         csv.write("k,beam,recall,qps\n")
         for beam in beams:
-            params = fastgann.SearchParams()
+            params = fastgann.GpuSearchParams()
             params.k = k         # results per query
             params.beam = beam   # beam size, at least k
             params.warmup = 2    # untimed searches first

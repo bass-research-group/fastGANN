@@ -1,5 +1,5 @@
 // Codebook construction: the RaBitQ, TurboQuant, PQ and OPQ encoders over base vectors, the qbit model, and the params check
-// shared by build_codebook (api/build.cpp) and Index::load (api/index.cu).
+// shared by build_codebook (api/build.cpp) and GpuIndex::load (api/index.cu).
 
 #include "preprocessing/codebook/codebook.hpp"
 
