@@ -1,5 +1,9 @@
 #!/bin/bash
 set -euo pipefail
-H=$(cd "$(dirname "$0")" && pwd)
-mkdir -p "$H/build"
-${CXX:-g++-12} -std=c++17 -Ofast -march=native -fopenmp -pthread -I"$H/../src" -o "$H/build/bench_symqg" "$H/symqg_parallel.cpp"
+cd "$(dirname "$0")"
+mkdir -p build
+cxx=${CXX:-g++-12}
+flags=(-std=c++20 -march=native -fopenmp -pthread -Wall -Iinclude -I../src -I../include)
+# Preserve the scorers' floating-point settings. Link without fast-math startup flags.
+"$cxx" "${flags[@]}" -Ofast -c edge_search.cpp -o build/edge_search.o
+"$cxx" "${flags[@]}" -O3 cpu_search.cpp build/edge_search.o -o build/cpu_search

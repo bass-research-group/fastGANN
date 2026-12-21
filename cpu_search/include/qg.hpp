@@ -57,6 +57,11 @@ public:
         data_.reset(huge_rows(data_bytes));
         signs_.reset(static_cast<float*>(std::aligned_alloc(64, signs_bytes)));
         if (!data_ || !signs_) throw std::bad_alloc();
+        // First-touch huge pages across the search workers before the serial read.
+        // Otherwise the loading thread places the entire index on one NUMA node.
+        constexpr size_t floats_per_page = HUGE_BYTES / sizeof(float);
+#pragma omp parallel for schedule(static, 1)
+        for (size_t i = 0; i < data_bytes / sizeof(float); i += floats_per_page) data_.get()[i] = 0.0f;
         in.seekg(0);
         in.read(reinterpret_cast<char*>(&entry_point_), sizeof(entry_point_));
         in.read(reinterpret_cast<char*>(data_.get()), data_bytes);
@@ -65,6 +70,10 @@ public:
         // Upstream SymphonyQG stores NaN factors for zero residuals (duplicate vectors); mark them with
         // FLT_MAX so the estimate takes the parent's distance. A bit test, since -Ofast assumes no NaN.
         for (size_t v = 0; v < num_nodes_; ++v) {
+            const auto* ids = get_neighbors(v);
+            for (int j = 0; j < degree_; ++j) {
+                if (ids[j] >= num_nodes_) throw std::runtime_error("Invalid neighbor ID in SymphonyQG index");
+            }
             float* triple_x = data_.get() + v * row_offset_ + factor_offset_;
             for (int j = 0; j < degree_; ++j) {
                 uint32_t bits;
@@ -102,7 +111,7 @@ public:
         qf.width = query_span * kQueryLevelsInv;
 
         // quantize the query
-        const float inv_width = 1.0f / qf.width;
+        const float inv_width = qf.width == 0.0f ? 0.0f : 1.0f / qf.width;
         int32_t sum = 0;
         for (size_t i = 0; i < padded_dim_; ++i) {
             const uint8_t cur = static_cast<uint8_t>(lroundf(((qf.rotated_query[i] - qf.low_val) * inv_width) + 0.5f));
@@ -135,6 +144,13 @@ public:
 
         // Step 1: accumulate raw uint32 sums for each block of 32 neighbors
         for (size_t b = 0; b < num_blocks; ++b) {
+            // In a single safe chunk, widen directly without clearing a second accumulator.
+            if (padded_dim_ <= 2048) {
+                alignas(64) uint16_t sums[kBatchSize];
+                accumulate_impl(padded_dim_, packed_code + b * padded_dim_ * 4, qf.lut, sums);
+                for (size_t j = 0; j < kBatchSize; ++j) result_raw[b * kBatchSize + j] = sums[j];
+                continue;
+            }
             accumulate_impl_32(padded_dim_, packed_code + b * padded_dim_ * 4, qf.lut, &result_raw[b * kBatchSize]);
         }
 
@@ -168,6 +184,7 @@ public:
     const vidType* get_neighbors(vidType node) const {
         return reinterpret_cast<const vidType*>(get_row(node) + neighbor_offset_);
     }
+    size_t get_stride() const { return row_offset_; }
     size_t get_num_nodes() const { return num_nodes_; }
     size_t get_padded_dim() const { return padded_dim_; }
     int get_degree() const { return degree_; }

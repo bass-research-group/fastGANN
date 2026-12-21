@@ -1,5 +1,56 @@
-# Parallel SymphonyQG search
+# CPU graph search
 
-Build with CXX=g++ bash cpu_search/build.sh on an AVX-512 CPU. Use the existing ScaleANN beam, packed queue, per-worker hash filter and query buffers with a 1-bit SymphonyQG index.
+`cpu_search` runs squared-L2 beam search over SymphonyQG per-edge RaBitQ or per-node RaBitQ codes. OpenMP distributes queries across threads. Both modes use the same beam, visited set and result handling in `include/search.hpp`.
 
-    cpu_search/build/bench_symqg -qg symqg.index -query query.fvecs -gt gt.ivecs -degree 32 -k 100 -beam 150 -threads 32
+The visited set is a per-worker, open-addressed hash table with linear probing. In estimate-based search, node mode starts with a size hint of beam × degree since it records a visit when scoring each neighbor. Edge mode starts with four slots per beam entry since it marks only expanded nodes. The initial capacity is rounded up to a power of two between 128 and 65,536 slots. A table grows when more than half full and reuses its storage across queries. There is no graph-sized bitmap.
+
+## How this extends BSC beam search
+
+- `cpu_search.cpp` follows the Beam Search Collab CPU driver. `run_ann_experiment` runs a warm-up and timed passes. `include/utils.h` provides `read_fvecs`, `read_ivecs`, `SearchResult`, `RunStats`, `compute_avg_recall` and `append_stats_to_csv`. The readers use the project’s checked vector files. Each query writes its IDs and distances into flat output rows.
+- `include/search.hpp` generalizes BSC’s `beam_cpu_rabitq` and the parallel branch’s `symqg_parallel` into `beam_cpu_search`. OpenMP distributes queries across workers. Each worker reuses a `frontier`, a `result_pool`, a visited filter and scorer buffers.
+- `include/pqueue.hpp` and `include/hash_filter.hpp` implement the BSC operations used by the loop. `new_pqueue_t<vidType>` keeps packed entries, SIMD insertion and equal-distance ordering. `hash_filter<vidType>` uses linear probing and supports erasing tied evictions. Its size depends on the search workload.
+- The edge and node scorers supply `query_prepare` and `scan_all_neighbors`. The SymphonyQG path uses `QuantizationGraph::QueryBuffers`, `QueryFactors` and `scan_all_neighbors_32`. Node search keeps its own exact L2 summation order for reproducibility.
+
+## Build
+
+From the repository root on an AVX-512 CPU with VNNI, use a C++20 compiler with OpenMP.
+
+```bash
+bash cpu_search/build.sh
+cpu_search/build/cpu_search --help
+```
+
+The script defaults to `g++-12`. Set `CXX=g++` to use the system compiler. Build on the target host because the script uses `-march=native`. It compiles the FastScan search in `edge_search.cpp` with `-Ofast` and the driver and per-node search with `-O3` to preserve their floating-point behavior.
+
+## Per-edge search
+
+```bash
+cpu_search/build/cpu_search -codes edge -qg symqg.index -degree 32 \
+    -query query.fvecs -gt groundtruth.ivecs -k 100 -beam 128,256 -threads 16 -csv edge.csv
+```
+
+Use a SymphonyQG FastScan index with 1-bit codes. Supply its degree (default 32, a multiple of 32) and queries matching the base dimension. The index stores the entry point, base vectors, packed codes, factors and neighbors. The engine reads the interleaved rows directly. It computes the parent's exact distance in SymphonyQG order before scoring neighbors. A child can receive different estimates from different parents until it is expanded. Zero-residual edges with NaN factors use the parent's exact distance.
+
+## Per-node search
+
+```bash
+cpu_search/build/cpu_search -codes node -base base.fvecs -graph graph.bin -codebook node4.codebook \
+    -query query.fvecs -gt groundtruth.ivecs -k 100 -beam 128,256 -threads 16 -csv node.csv
+```
+
+The base vectors, graph rows, codes and ground truth must use the same zero-based node IDs.
+
+- `-graph` takes the binary format from `src/io/graph_file.hpp`. Two uint32 values give the node count and degree, followed by one full row of uint32 neighbor IDs per node. Every neighbor must be a valid node ID.
+- `-codebook` takes an FGNODE01 version 2 L2 RaBitQ codebook from `tools/build_codebook` with FWHT rotation and 1, 2 or 4 bits. The padded dimension must be at most 4096 and the code must fill whole 64-byte lines.
+- The default entry point is the base vector nearest the centroid. For same-graph comparisons, use the graph extracted from the SymphonyQG index and pass its printed `entry_point` as `-entry <id>`.
+
+A node has the same estimate from every parent. The engine marks it when scored and computes the parent's exact distance in RaBitQ-Library order after scoring the neighbors.
+
+## Common options and output
+
+All modes require `-query` (float fvecs) and `-gt` (ivecs with at least k IDs per query). Use `-entry` to override the default entry point, including with ID 0. The default k is 100 and the default beam is 128. Each value in the comma-separated `-beam` list must be at least k. `-threads` overrides the OpenMP thread count.
+
+Each beam runs one untimed warm-up for recall and optional result output. Each timed pass repeats the complete query batch until at least one second has elapsed. The driver prints the batch count, elapsed seconds and queries per second for each pass. It reports the median QPS of five passes by default. Set `-trials` to change the pass count. Loading, recall and file output are excluded from timing.
+
+- `-ids <prefix>` writes `<prefix>-<beam>.ids` from the warm-up. Each headerless file contains all query-major uint32 IDs followed by all query-major float32 squared distances, with k entries per query in each array.
+- `-csv <file>` appends one row per beam. Start a new file if the header differs. `Recall` is the percentage of ground-truth top-k hits. `Throughput`, `qps_lo` and `qps_hi` are median, minimum and maximum QPS. `Runtime` is seconds per original batch and `Latency` is milliseconds per query at median QPS. The legacy work counters cover per-edge search during warm-up and are zero for per-node search. The last four columns record the mode, bit width, thread count and entry ID.

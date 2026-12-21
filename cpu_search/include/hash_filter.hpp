@@ -1,51 +1,74 @@
 #pragma once
 
-#include <vector>
-#include <unordered_set>
-#include <stdint.h>
-#include <string.h>
-#include <cfloat>
+#include <algorithm>
+#include <bit>
+#include <cstddef>
 #include <limits>
+#include <vector>
 
+namespace cpu_search {
+
+// BSC hash_filter with linear probing instead of a separate overflow set.
+// Backward-shift deletion lets node search reconsider an evicted tie.
 template <typename T>
 class hash_filter {
-private:
-  int bits;
-  int capacity;
+  static constexpr T empty = std::numeric_limits<T>::max();
   std::vector<T> seen;
-  std::unordered_set<T> stl_hash_;
-  static constexpr T kEmptyValue = std::numeric_limits<T>::max();
+  size_t mask;
+  size_t used = 0;
 
-public:
-  hash_filter(int L) {
-    int bit_size = 0;
-    int tmp = L;
-    while (tmp != 0) { bit_size++; tmp >>= 1; }
-    bits = (bit_size + 4) / 2 + 3;
-    capacity = 1 << bits;
-    seen.resize(capacity);
-    fill(seen.begin(), seen.end(), kEmptyValue);
+  size_t get_hash(T id) const { return (id ^ (id >> 16)) & mask; }
+
+  [[gnu::noinline]] void grow() {
+    std::vector<T> old(seen.size() * 2, empty);
+    seen.swap(old);
+    mask = seen.size() - 1;
+    used = 0;
+    for (const auto id : old) if (id != empty) add(id);
   }
+
+ public:
+  explicit hash_filter(size_t hint)
+      : seen(std::bit_ceil(std::clamp(hint, size_t{128}, size_t{65536})), empty), mask(seen.size() - 1) {}
+
   void clear() {
-    fill(seen.begin(), seen.end(), kEmptyValue);
-    stl_hash_.clear();
-  }
-  int get_hash(T thing) {
-    return thing & ((1 << bits)-1);
+    std::fill(seen.begin(), seen.end(), empty);
+    used = 0;
   }
 
-  bool contains(T thing) {
-    T val = seen[get_hash(thing)];
-    if (val == thing) return true;
-    if (val == kEmptyValue) return false;
-    return stl_hash_.find(thing) != stl_hash_.end();
+  bool contains(T id) const {
+    size_t i = get_hash(id);
+    while (seen[i] != empty && seen[i] != id) i = (i + 1) & mask;
+    return seen[i] == id;
   }
-  bool add(T thing) {
-    T& val = seen[get_hash(thing)];
-    if (val == thing) return false;
-    if (val == kEmptyValue) { val = thing; return true; }
-    stl_hash_.insert(thing);
+
+  bool add(T id) {
+    size_t i = get_hash(id);
+    while (seen[i] != empty) {
+      if (seen[i] == id) return false;
+      i = (i + 1) & mask;
+    }
+    seen[i] = id;
+    if (++used > seen.size() / 2) grow();
     return true;
   }
 
+  void erase(T id) {
+    size_t i = get_hash(id);
+    while (seen[i] != id) {
+      if (seen[i] == empty) return;
+      i = (i + 1) & mask;
+    }
+    --used;
+    for (size_t j = (i + 1) & mask; seen[j] != empty; j = (j + 1) & mask) {
+      const auto h = get_hash(seen[j]);
+      if (((i - h) & mask) < ((j - h) & mask)) {
+        seen[i] = seen[j];
+        i = j;
+      }
+    }
+    seen[i] = empty;
+  }
 };
+
+}  // namespace cpu_search

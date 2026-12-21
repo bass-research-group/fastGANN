@@ -1,85 +1,31 @@
 #pragma once
 
-#include <iostream>
+#include <cstdint>
 #include <fstream>
-#include <vector>
+#include <iomanip>
+#include <memory>
+#include <stdexcept>
+#include <string>
 #include <unordered_set>
+#include <vector>
+
 #include <algorithm>
 #include <cmath>
 #include <cassert>
 #include <cstring>
 #include <cfloat>
 #include <cstdlib>
-#include <filesystem>
+
+#include "io/vector_file.hpp"
 
 #if !defined(__CUDACC__) && (defined(__AVX512F__) || defined(__AVX2__) || defined(__SSE2__))
 #include <immintrin.h>
 #endif
 
-using namespace std;
 typedef uint32_t vidType;
 
 #define QG_BQUERY 6
 
-inline int* read_ivecs(const char* filename, size_t& n_out, size_t& d_out) {
-    std::ifstream input(filename, std::ios::binary);
-    if (!input) throw std::runtime_error("Cannot open ivecs file");
-
-    int d;
-    input.read((char*)&d, sizeof(int));
-    input.seekg(0, std::ios::end);
-    size_t file_size = input.tellg();
-    input.seekg(0, std::ios::beg);
-    size_t num = file_size / ((d + 1) * sizeof(int));
-    int* data = new int[num * d];
-
-    for (size_t i = 0; i < num; ++i) {
-        int dim;
-        input.read((char*)&dim, sizeof(int));
-        assert(dim == d);
-        input.read((char*)(data + i * d), sizeof(int) * d);
-    }
-
-    d_out = d;
-    n_out = num;
-    return data;
-}
-
-inline float* read_fvecs(const char* filename, size_t& n_out, size_t& d_out) {
-    std::ifstream input(filename, std::ios::binary);
-    if (!input) throw std::runtime_error("Cannot open fvecs file");
-
-    int d;
-    input.read((char*)&d, sizeof(int));
-    input.seekg(0, std::ios::end);
-    size_t file_size = input.tellg();
-    input.seekg(0, std::ios::beg);
-    size_t num = file_size / (d * sizeof(float) + sizeof(int));
-    float* data = new float[num * d];
-
-    for (size_t i = 0; i < num; ++i) {
-        int dim;
-        input.read((char*)&dim, sizeof(int));
-        assert(dim == d);
-        input.read((char*)(data + i * d), sizeof(float) * d);
-    }
-
-    d_out = d;
-    n_out = num;
-    return data;
-}
-
-struct RunStats {
-    double runtime = 0, latency = 0, throughput = 0, recall = 0;
-    int64_t total_dc = 0, total_ds = 0, total_extra_dc = 0, total_full_dc = 0, total_iter = 0;
-};
-
-struct SearchResult {
-    vector<int> neighbors;
-    size_t dist_cmps = 0, dist_est = 0, extra_dist_cmps = 0, iters = 0;
-};
-
-// ─── Scalar fallback distance ───────────────────────────────────────
 inline float compute_distance_scalar(int dim, const float* __restrict__ a, const float* __restrict__ b) {
     float sum = 0.0f;
     for (int i = 0; i < dim; i++) {
@@ -164,27 +110,6 @@ inline float compute_distance(int dim, const float* __restrict__ a, const float*
 #else
     return compute_distance_scalar(dim, a, b);
 #endif
-}
-
-inline float recall_at_k(const vector<int>& ann_result, const int* gt_ptr, int K, int gt_k) {
-    unordered_set<int> ann_set(ann_result.begin(), ann_result.begin() + K);
-
-    int hit = 0;
-    for (int i = 0; i < std::min(K, gt_k); i++) {
-        if (ann_set.count(gt_ptr[i])) hit++;
-    }
-    return float(hit) / K;
-}
-
-// compute average recall for all queries
-inline float compute_avg_recall(const vector<std::vector<int>>& all_results,
-                                const int* all_groundtruth, size_t n_query, int K, int gt_k) {
-    float total_recall = 0.0f;
-    for (size_t q = 0; q < n_query; q++) {
-        const int* gt_ptr = all_groundtruth + q * gt_k;
-        total_recall += recall_at_k(all_results[q], gt_ptr, K, gt_k);
-    }
-    return total_recall / n_query * 100.0f;
 }
 
 // Fast Walsh-Hadamard Transform (in-place, power-of-2 B, B >= 8)
@@ -329,15 +254,82 @@ inline void rotate_vector(const float* src, float* dst, const float* signs,
     fwht_inplace(dst, padded_dim);
 }
 
-inline void append_stats_to_csv(const std::string& filename, int k, int beam, const RunStats& stats) {
-    bool has_header = std::filesystem::exists(filename) && std::filesystem::file_size(filename) != 0;
-    std::ofstream out(filename, std::ios::app);
-    if (!out) throw std::runtime_error("Cannot open CSV file: " + filename);
-    if (!has_header) {
-        out << "TopK,Beam_size,Runtime,Latency,Throughput,Recall,Total_dist_comp,Total_dist_est,"
-               "Total_extra_dist_comp,Total_full_dist_comp,Total_iter\n";
+namespace cpu_search {
+
+struct RunStats {
+    double runtime = 0, latency = 0, throughput = 0, recall = 0;
+    double qps_lo = 0, qps_hi = 0;
+    int64_t total_dc = 0, total_ds = 0, total_extra_dc = 0, total_full_dc = 0, total_iter = 0;
+};
+
+// IDs and distances go directly to the caller's output rows.
+struct SearchResult {
+    size_t dist_cmps = 0, dist_est = 0, extra_dist_cmps = 0, iters = 0;
+};
+
+template <typename T, typename Allocator = std::allocator<T>>
+inline std::vector<T, Allocator> read_vecs(const std::string& path, size_t& n, size_t& dim) {
+    file_shape(path, sizeof(T), n, dim);
+    if (!n) throw std::runtime_error("No complete rows in " + path);
+    VectorRows<T> read(path, n, dim);
+    std::vector<T, Allocator> data(n * dim);
+    for (size_t i = 0; i < n; ++i) read(i, data.data() + i * dim);
+    return data;
+}
+
+template <typename Allocator = std::allocator<float>>
+inline std::vector<float, Allocator> read_fvecs(const std::string& filename, size_t& n_out, size_t& d_out) {
+    return read_vecs<float, Allocator>(filename, n_out, d_out);
+}
+
+inline std::vector<vidType> read_ivecs(const std::string& filename, size_t& n_out, size_t& d_out) {
+    return read_vecs<vidType>(filename, n_out, d_out);
+}
+
+// BSC recall on flat output rows. Sum integer hits before converting to a percentage.
+inline double compute_avg_recall(const vidType* all_results, const vidType* all_groundtruth,
+                                 size_t n_query, size_t K, size_t dim_gt) {
+    size_t hits = 0;
+    std::unordered_set<vidType> ann_set;
+    ann_set.reserve(K);
+    for (size_t q = 0; q < n_query; ++q) {
+        const vidType* gt_ptr = all_groundtruth + q * dim_gt;
+        ann_set.clear();
+        ann_set.insert(all_results + q * K, all_results + (q + 1) * K);
+        for (size_t i = 0; i < K; ++i) hits += ann_set.count(gt_ptr[i]);
     }
+    return 100.0 * hits / (n_query * K);
+}
+
+inline void write_ids(const std::string& prefix, int beam, const std::vector<vidType>& ids, const std::vector<float>& distances) {
+    std::ofstream out(prefix + "-" + std::to_string(beam) + ".ids", std::ios::binary);
+    out.write(reinterpret_cast<const char*>(ids.data()), ids.size() * sizeof(vidType));
+    out.write(reinterpret_cast<const char*>(distances.data()), distances.size() * sizeof(float));
+    out.close();
+    if (!out) throw std::runtime_error("Cannot write result IDs");
+}
+
+inline std::ofstream open_csv(const std::string& path) {
+    const std::string header = "TopK,Beam_size,Runtime,Latency,Throughput,Recall,Total_dist_comp,Total_dist_est,"
+                               "Total_extra_dist_comp,Total_full_dist_comp,Total_iter,qps_lo,qps_hi,codes,bits,threads,entry";
+    std::string first;
+    std::ifstream existing(path);
+    if (std::getline(existing, first) && first != header) throw std::runtime_error("Incompatible CSV header in " + path);
+    std::ofstream out(path, std::ios::app);
+    if (!out) throw std::runtime_error("Cannot open CSV " + path);
+    if (first.empty()) out << header << '\n';
+    out << std::setprecision(12);
+    return out;
+}
+
+inline void append_stats_to_csv(std::ofstream& out, size_t k, int beam, const RunStats& stats,
+                                const std::string& codes, unsigned bits, int threads, vidType entry_point) {
     out << k << ',' << beam << ',' << stats.runtime << ',' << stats.latency << ','
         << stats.throughput << ',' << stats.recall << ',' << stats.total_dc << ',' << stats.total_ds << ','
-        << stats.total_extra_dc << ',' << stats.total_full_dc << ',' << stats.total_iter << '\n';
+        << stats.total_extra_dc << ',' << stats.total_full_dc << ',' << stats.total_iter << ','
+        << stats.qps_lo << ',' << stats.qps_hi << ',' << codes << ',' << bits << ',' << threads << ','
+        << entry_point << std::endl;
+    if (!out) throw std::runtime_error("Cannot write CSV");
 }
+
+}  // namespace cpu_search
