@@ -197,6 +197,16 @@ PYBIND11_MODULE(_fastgann, m) {
         .def_readwrite("in_degree", &fg::CacheRankParams::in_degree)
         .def_readwrite("path_steps", &fg::CacheRankParams::path_steps);
 
+    const fg::EdgeIndexParams edge_defaults;
+    py::class_<fg::EdgeIndexParams>(m, "EdgeIndexParams")
+        .def(py::init([](fg::Quantizer quantizer, int threads) { return fg::EdgeIndexParams{quantizer, threads}; }),
+             py::arg("quantizer") = edge_defaults.quantizer, py::arg("threads") = edge_defaults.threads)
+        .def("__repr__", [](const fg::EdgeIndexParams& params) {
+            return py::str("EdgeIndexParams(quantizer={}, threads={})").format(params.quantizer, params.threads);
+        })
+        .def_readwrite("quantizer", &fg::EdgeIndexParams::quantizer)
+        .def_readwrite("threads", &fg::EdgeIndexParams::threads);
+
     const fg::CacheConfig cache_defaults;
     py::class_<fg::CacheConfig>(m, "CacheConfig")
         .def(py::init([](double cache_gib, fg::CacheMiss miss, const fg::CacheRankParams& rank) {
@@ -295,6 +305,11 @@ PYBIND11_MODULE(_fastgann, m) {
         py::gil_scoped_release release;
         fg::build_cache_rank(vectors.value, graph, path, params);
     }, py::arg("vectors"), py::arg("graph"), py::arg("path"), py::arg("params") = fg::CacheRankParams{});
+    m.def("build_edge_index",
+          [](const PythonVectors vectors, const std::string& graph, const std::string& path, fg::EdgeIndexParams params) {
+        py::gil_scoped_release release;
+        fg::build_edge_index(vectors.value, graph, path, params);
+    }, py::arg("vectors"), py::arg("graph"), py::arg("path"), py::arg("params") = fg::EdgeIndexParams{});
 
     py::class_<PythonIndex>(m, "Index")
         .def_static("load", [](const std::vector<PythonShard>& shards, fg::LoadParams params) {

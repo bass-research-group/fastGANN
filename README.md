@@ -93,6 +93,7 @@ python3 plot.py
 | Graph | Builds a fixed-degree graph for L2 search with SymphonyQG's or DiskANN's builder on the CPU or cuVS's CAGRA on the GPU, or converts a DiskANN or CAGRA graph you already have ([guide](third_party/GRAPHS.md)) | `build_graph(vectors, path, builder, params)`, `convert_graph(input, path, format)` | `.graph` |
 | Codebook | Quantizes the base vectors into RaBitQ, TurboQuant, PQ or OPQ codes | `build_codebook(vectors, path, params)` | `.codebook` |
 | Cache rank | Orders the nodes an out-of-core GPU cache holds first; out-of-core only | `build_cache_rank(vectors, graph, path, params)` | `.hubrank` |
+| Edge index | Codes every edge of a graph for the CPU search; CPU search only ([guide](tools/CPU_SEARCH.md)) | `build_edge_index(vectors, graph, path, params)` | `.index` |
 | Load | Places each shard on its GPU, in memory or out-of-core | `Index::load(shards, params)` | `Index` |
 | Search | Searches a batch of queries for the `k` nearest neighbors per query | `index.search(queries, nq, params, ids, dists)` | IDs and distances |
 | Evaluate | Reads the queries and ground truth, and computes Recall@k | `read_vectors`, `read_groundtruth`, `recall` | Recall@k in percent |
@@ -133,6 +134,13 @@ The C++ and Python APIs use the same parameter defaults.
 | `hops` | 4 | `HopDegreePath`: nodes within this many hops of the entry point rank first, 1 to 8 |
 | `in_degree` | 0 | `HopDegreePath`: nodes with at least this in-degree rank next, 0 for twice the graph degree |
 | `path_steps` | 2 | In `HopDegreePath`, the length of the walks counted into each node, 1 to 8. Walks use the first half of each node’s neighbor list. |
+
+`EdgeIndexParams` (`build_edge_index`)
+
+| Field | Default | Description |
+|---|---|---|
+| `quantizer` | `RaBitQ` | `RaBitQ`, 1 bit per dimension of each edge, or `PQ`, 4 bits per 4 dimensions |
+| `threads` | 0 | CPU threads, 0 for all |
 
 `LoadParams` (`Index::load`)
 

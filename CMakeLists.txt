@@ -89,8 +89,8 @@ endif()
 
 # ── The graph builder: SymphonyQG (Apache-2.0), the submodule third_party/SymphonyQG at its final upstream commit, as
 # the fastGANN paper's graphs were built, and the base of the per-edge codes. We patch the build-directory copies to
-# expose the neighbor lists to the graph export and the per-edge PQ builder and repair the AVX2 fallback, so the
-# pinned submodule stays as upstream ──
+# expose the neighbor lists to the graph export and the per-edge PQ builder, repair the AVX2 fallback, and make FFHT's
+# functions inline, so the pinned submodule stays as upstream ──
 set(_symqg ${PROJECT_SOURCE_DIR}/third_party/SymphonyQG/symqglib)
 if(NOT EXISTS ${_symqg}/qg/qg_builder.hpp)
     message(FATAL_ERROR "third_party/SymphonyQG is empty: run 'git submodule update --init'")
@@ -136,7 +136,15 @@ if(NOT PATCH_EXECUTABLE)
     message(FATAL_ERROR "fastGANN needs the 'patch' program to patch SymphonyQG's headers; install it")
 endif()
 set(_copy "${CMAKE_BINARY_DIR}/third_party/symqglib")
-file(COPY "${_symqg}/" DESTINATION "${_copy}" PATTERN qg.hpp EXCLUDE PATTERN qg_scanner.hpp EXCLUDE)
+file(COPY "${_symqg}/" DESTINATION "${_copy}" PATTERN qg.hpp EXCLUDE PATTERN qg_scanner.hpp EXCLUDE
+                                               PATTERN fht_avx.hpp EXCLUDE)
+# FFHT's header defines its functions without inline, so only one source file could include it; the graph builder and
+# the per-edge builders both do
+file(READ "${_symqg}/third/ffht/fht_avx.hpp" _fht)
+string(REGEX REPLACE "\n(void helper_|int fht_)" "\ninline \\1" _fht "${_fht}")
+file(WRITE "${_copy}/third/ffht/fht_avx.hpp.patched" "${_fht}")
+file(COPY_FILE "${_copy}/third/ffht/fht_avx.hpp.patched" "${_copy}/third/ffht/fht_avx.hpp" ONLY_IF_DIFFERENT)
+file(REMOVE "${_copy}/third/ffht/fht_avx.hpp.patched")
 set(_symqg_headers qg.hpp qg_scanner.hpp)
 set(_symqg_patches symphonyqg-neighbors.patch symphonyqg-avx2.patch)
 foreach(_header _patch IN ZIP_LISTS _symqg_headers _symqg_patches)
@@ -237,6 +245,8 @@ add_executable(build_codebook tools/build_codebook.cpp)
 target_link_libraries(build_codebook PRIVATE fastgann)
 add_executable(build_cache_rank tools/build_cache_rank.cpp)
 target_link_libraries(build_cache_rank PRIVATE fastgann)
+add_executable(build_edge_index tools/build_edge_index.cpp)
+target_link_libraries(build_edge_index PRIVATE fastgann)
 add_executable(build_graph tools/build_graph.cpp)
 target_link_libraries(build_graph PRIVATE fastgann)
 add_executable(convert_graph tools/convert_graph.cpp)

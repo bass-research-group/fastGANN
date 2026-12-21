@@ -1,16 +1,15 @@
 --- a/symqglib/qg/qg.hpp
 +++ b/symqglib/qg/qg.hpp
-@@ -34,6 +34,9 @@
+@@ -34,6 +34,8 @@
  
  class QuantizedGraph {
      friend class QGBuilder;
-+    // added by fastGANN: the per-edge builders over a given graph (src/preprocessing/codebook/edge_codes.cpp)
++    // added by fastGANN: the per-edge RaBitQ builder over a given graph (src/preprocessing/codebook/edge_codes.cpp)
 +    friend struct EdgeRabitq;
-+    friend class QGEdgePQ;
  
     private:
      size_t num_points_ = 0;    // num points
-@@ -140,6 +143,9 @@
+@@ -140,6 +142,9 @@
  
      [[nodiscard]] auto entry_point() const { return this->entry_point_; }
  

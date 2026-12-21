@@ -66,7 +66,40 @@ What the files need:
 
 ## Search with per-edge codes
 
-A per-edge index holds the base vectors, the graph and the codes of every edge in one file. Build it from base vectors and a `.graph` with `build_edge_rabitq` or `build_edge_pq` (`src/preprocessing/codebook/edge_codes.hpp`). Each build draws a new random rotation, so two builds of the same graph give slightly different results.
+A per-edge index holds the base vectors, the graph and the codes of every edge in one file. Build it from the base vectors and a graph with a degree that is a multiple of 32.
+
+C++:
+
+```cpp
+fastgann::Vectors base;
+base.path = "sift/sift_base.fvecs";
+fastgann::build_graph(base, "sift/sift.graph");
+
+fastgann::EdgeIndexParams params;   // RaBitQ codes by default
+fastgann::build_edge_index(base, "sift/sift.graph", "sift/sift.rabitq_edge.index", params);
+
+params.quantizer = fastgann::Quantizer::PQ;
+fastgann::build_edge_index(base, "sift/sift.graph", "sift/sift.pq_edge.index", params);
+```
+
+Python:
+
+```python
+base = fastgann.Vectors(path="sift/sift_base.fvecs")
+fastgann.build_graph(base, "sift/sift.graph")
+fastgann.build_edge_index(base, "sift/sift.graph", "sift/sift.rabitq_edge.index")
+fastgann.build_edge_index(base, "sift/sift.graph", "sift/sift.pq_edge.index",
+                          fastgann.EdgeIndexParams(quantizer=fastgann.Quantizer.PQ))
+```
+
+| `EdgeIndexParams` field | Default | Description |
+|---|---|---|
+| `quantizer` | `RaBitQ` | `RaBitQ` for `-codes rabitq_edge`, `PQ` for `-codes pq_edge`; no others |
+| `threads` | 0 | CPU threads, 0 for all |
+
+Each build draws a new random rotation, so two builds of the same graph give slightly different results.
+
+Then search:
 
 ```bash
 build/bin/cpu_search -codes rabitq_edge -qg sift/sift.rabitq_edge.index -degree 32 \
@@ -78,7 +111,7 @@ build/bin/cpu_search -codes pq_edge -qg sift/sift.pq_edge.index -degree 32 \
 
 What the index needs:
 
-- **`-degree`** must match the index: a multiple of 32, 32 by default.
+- **`-degree`** must match the graph the index was built from: a multiple of 32, 32 by default.
 - **The dimension:** `rabitq_edge` takes 33 to 2048 dimensions, `pq_edge` 33 to 1024.
 - **`rabitq_edge`** also reads an index saved by SymphonyQG itself, with 1-bit codes.
 

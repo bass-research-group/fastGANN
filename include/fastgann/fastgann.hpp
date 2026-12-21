@@ -150,6 +150,12 @@ struct CacheRankParams {
     int path_steps = 2;                   // HopDegreePath: walk length of the in-path count, 1 to 8
 };
 
+/** @brief How build_edge_index codes the edges of a graph for the CPU search. */
+struct EdgeIndexParams {
+    Quantizer quantizer = Quantizer::RaBitQ;  // RaBitQ: 1 bit per dimension; PQ: 4 bits per 4 dimensions
+    int threads = 0;                          // CPU threads, 0 for all
+};
+
 /**
  * @brief The GPU cache of an out-of-core index.
  *
@@ -291,6 +297,23 @@ void build_codebook(const Vectors& vectors, const std::string& path, const Codeb
  */
 void build_cache_rank(const Vectors& vectors, const std::string& graph, const std::string& path,
                       const CacheRankParams& params = {});
+
+/**
+ * @brief Build a per-edge index of a graph for the CPU search and save it.
+ *
+ * Each edge u -> v gets a code of v's vector relative to u's. The index holds the base vectors, the graph and these
+ * codes in one file. The codes use a random rotation, so two builds give slightly different results. A row's unused
+ * slots (0xFFFFFFFF) repeat its last neighbor. The file is written under a temporary name and renamed, so a failed
+ * build leaves no partial index.
+ *
+ * @param vectors the base vectors the graph was built on, in its id order; 33 to 2048 dimensions, at most 1024 for PQ
+ * @param graph fixed-degree graph file, as in Shard::graph; its degree a multiple of 32
+ * @param path output index file
+ * @throws std::invalid_argument when params are out of range, the vectors do not match the graph or a row has no
+ * neighbor, std::runtime_error on a file error
+ */
+void build_edge_index(const Vectors& vectors, const std::string& graph, const std::string& path,
+                      const EdgeIndexParams& params = {});
 
 /**
  * @brief Build a fixed-degree graph of the base vectors for L2 search and save it as a graph file (Shard::graph).

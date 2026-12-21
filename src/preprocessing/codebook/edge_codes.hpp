@@ -8,6 +8,8 @@
 
 #include "io/vector_file.hpp"
 
+// Both builders run on the process's OpenMP threads and take at most 2^31 nodes, the CPU search's limit.
+
 /**
  * @brief Build SymphonyQG's per-edge 1-bit RaBitQ index over a graph, as its own builder encodes the edges it chose.
  *
@@ -16,11 +18,10 @@
  *
  * @param graph graph file in the base's id order, its degree a positive multiple of 32
  * @param path output index file, the format of SymphonyQG's QuantizedGraph::save_index
- * @param threads OpenMP threads
- * @throws std::invalid_argument when the graph does not match the base or a row has no neighbor, or the base's
- * dimension is not 33 to 2048; std::runtime_error on a file error
+ * @throws std::invalid_argument when the graph does not match the base or a row has no neighbor, or the base has
+ * more than 2^31 nodes or a dimension outside 33 to 2048; std::runtime_error on a file error
  */
-void build_edge_rabitq(const BaseRows& base, const std::string& graph, const std::string& path, int threads);
+void build_edge_rabitq(const BaseRows& base, const std::string& graph, const std::string& path);
 
 /**
  * @brief Build the per-edge 4-bit PQ index (QGEdgePQ, EGPQ) over a graph: the same rows as build_edge_rabitq, then 16
@@ -28,8 +29,7 @@ void build_edge_rabitq(const BaseRows& base, const std::string& graph, const std
  *
  * @param graph graph file in the base's id order, its degree a positive multiple of 32
  * @param path output index file, QGEdgePQ::save_index's format
- * @param threads OpenMP threads
  * @throws std::invalid_argument as build_edge_rabitq, or when the dimension is above 1024; std::runtime_error on a file
  * error
  */
-void build_edge_pq(const BaseRows& base, const std::string& graph, const std::string& path, int threads);
+void build_edge_pq(const BaseRows& base, const std::string& graph, const std::string& path);

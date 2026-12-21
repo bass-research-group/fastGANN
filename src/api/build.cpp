@@ -1,5 +1,5 @@
-// The build steps of the public API (include/fastgann/fastgann.hpp) that write files: the codebook, the cache rank, and
-// the graph, built or converted. Host-only.
+// The build steps of the public API (include/fastgann/fastgann.hpp) that write files: the codebook, the cache rank, the
+// per-edge index of the CPU search, and the graph, built or converted. Host-only.
 
 #include "fastgann/fastgann.hpp"
 
@@ -23,6 +23,7 @@
 #include "io/vector_file.hpp"
 #include "preprocessing/cache_rank/build_rank.hpp"
 #include "preprocessing/codebook/codebook.hpp"
+#include "preprocessing/codebook/edge_codes.hpp"
 #include "preprocessing/graph/builders.hpp"
 #include "preprocessing/graph/cagra_file.hpp"
 #include "preprocessing/graph/diskann_file.hpp"
@@ -56,12 +57,30 @@ void build_cache_rank(const Vectors& vectors, const std::string& graph, const st
 }
 
 namespace {
-/** @brief Restore the process's OpenMP thread count on scope exit; the graph builders set it for the build. */
+/** @brief Restore the process's OpenMP thread count on scope exit; the graph and edge-index builders set it for
+ * the build. */
 struct OmpThreads {
     int saved = omp_get_max_threads();
     ~OmpThreads() { omp_set_num_threads(saved); }
 };
 }  // namespace
+
+void build_edge_index(const Vectors& vectors, const std::string& graph, const std::string& path,
+                      const EdgeIndexParams& params) {
+    const bool pq = params.quantizer == Quantizer::PQ;
+    if (!pq && params.quantizer != Quantizer::RaBitQ) throw std::invalid_argument("Per-edge codes are RaBitQ or PQ");
+    if (params.threads < 0) throw std::invalid_argument("Edge index threads must be 0 (all) or positive");
+    const BaseRows base(vectors);
+    const OmpThreads omp_threads;
+    const int threads = params.threads > 0 ? params.threads : omp_threads.saved;
+    omp_set_num_threads(threads);
+    const auto start = std::chrono::steady_clock::now();
+    if (pq) build_edge_pq(base, graph, path);
+    else build_edge_rabitq(base, graph, path);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    log_info("Edge index: built %s codes (%d threads) for %zu nodes of dim %zu in %.1f s\n", pq ? "PQ" : "RaBitQ",
+             threads, base.count(), base.dim(), seconds);
+}
 
 void build_graph(const Vectors& vectors, const std::string& path, const GraphParams& params) {
     build_graph(vectors, path, GraphBuilder::SymphonyQG, params);

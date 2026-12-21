@@ -12,7 +12,6 @@
 // floats to 1.
 //
 // Only the build and the save are here; the pq_edge scorer (cpu_search/scorers/pq_edge.hpp) reads the saved file.
-// Needs friend access to QuantizedGraph (third_party/symphonyqg-neighbors.patch).
 
 #include <omp.h>
 
@@ -57,20 +56,17 @@ class QGEdgePQ {
 
     [[nodiscard]] size_t index_bytes() const { return rows_.size() + codebook_.size() * 4; }
 
-    void build_from(const QuantizedGraph& qg, int num_threads, size_t train_edges = 300000) {
-        if (qg.num_vertices() != num_points_ || qg.degree_bound() != degree_bound_ ||
-            qg.dimension() != dimension_) {
-            std::cerr << "QGEdgePQ::build_from: shape mismatch\n";
-            abort();
-        }
-        entry_point_ = qg.entry_point();
+    // vectors: num x dim floats; neighbors: num x degree ids, every slot a node; entry: the search's start node.
+    // Runs on the process's OpenMP threads.
+    void build_from(const float* vectors, const PID* neighbors, PID entry, size_t train_edges = 300000) {
+        entry_point_ = entry;
         // rotated vectors of all nodes (P is linear: P(v-u) = Pv - Pu)
         std::vector<float, memory::AlignedAllocator<float, 64>> R(num_points_ * padded_dim_);  // rotate() stores aligned
-#pragma omp parallel for schedule(static) num_threads(num_threads)
+#pragma omp parallel for schedule(static)
         for (size_t i = 0; i < num_points_; ++i) {
-            std::memcpy(vec_mut(i), qg.get_vector(i), dimension_ * 4);
-            std::memcpy(nbr_mut(i), qg.get_neighbors(i), degree_bound_ * 4);
-            rotator_.rotate(qg.get_vector(i), &R[i * padded_dim_]);
+            std::memcpy(vec_mut(i), vectors + i * dimension_, dimension_ * 4);
+            std::memcpy(nbr_mut(i), neighbors + i * degree_bound_, degree_bound_ * 4);
+            rotator_.rotate(vectors + i * dimension_, &R[i * padded_dim_]);
         }
         // k-means per 4-dim subspace on a sample of edge residuals
         std::mt19937_64 rng(7);
@@ -82,7 +78,7 @@ class QGEdgePQ {
                 S[t * padded_dim_ + d] = R[v * padded_dim_ + d] - R[u * padded_dim_ + d];
             }
         }
-#pragma omp parallel for schedule(dynamic, 1) num_threads(num_threads)
+#pragma omp parallel for schedule(dynamic, 1)
         for (size_t m = 0; m < nsub_; ++m) {
             float* C = &codebook_[m * 64];
             for (int k = 0; k < 16; ++k) {
@@ -107,7 +103,7 @@ class QGEdgePQ {
             }
         }
         // encode every edge; pack per 32-edge batch in SymphonyQG's FastScan layout
-#pragma omp parallel num_threads(num_threads)
+#pragma omp parallel
         {
             std::vector<uint8_t> raw(32 * nsub_ / 2);
 #pragma omp for schedule(dynamic, 256)
