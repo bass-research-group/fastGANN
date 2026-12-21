@@ -16,6 +16,7 @@
 
 #include "utils.h"
 #include "edge_scorer.hpp"
+#include "pq_scorer.hpp"
 #include "per_node/search.hpp"
 #include "io/graph_file.hpp"
 #include "index/entry.hpp"
@@ -71,16 +72,16 @@ Options parse(int argc, char** argv) {
             for (string item; getline(items, item, ',');) o.beams.push_back(number(arg, item));
         } else throw invalid_argument("Unknown option " + arg);
     }
-    if (o.mode == "edge") {
+    if (o.mode == "edge" || o.mode == "pq") {
         if (o.index.empty() || o.degree % 32 != 0)
-            throw invalid_argument("Edge mode requires -qg and a degree divisible by 32");
+            throw invalid_argument("Edge and PQ modes require -qg and a degree divisible by 32");
         if (!o.base.empty() || !o.graph.empty() || !o.codebook.empty())
             throw invalid_argument("Use -base, -graph and -codebook only with -codes node");
     } else if (o.mode == "node") {
         if (o.base.empty() || o.graph.empty() || o.codebook.empty())
             throw invalid_argument("Node mode requires -base, -graph and -codebook");
-        if (!o.index.empty() || degree_set) throw invalid_argument("Use -qg and -degree only with -codes edge");
-    } else throw invalid_argument("Specify -codes edge or node");
+        if (!o.index.empty() || degree_set) throw invalid_argument("Use -qg and -degree only with -codes edge or pq");
+    } else throw invalid_argument("Specify -codes edge, node or pq");
     if (o.query.empty() || o.gt.empty()) throw invalid_argument("Missing -query or -gt");
     if (*min_element(o.beams.begin(), o.beams.end()) < o.k) throw invalid_argument("Every beam must be at least k");
     return o;
@@ -173,6 +174,11 @@ void run_search(const Options& o) {
         const SearchInput in{graph.get_row(0), graph.get_num_nodes(), dim_query, graph.get_neighbors(0), size_t(o.degree),
                              query_vectors.data(), n_query, o.entry.value_or(graph.get_entry_point()), size_t(o.k), 0, stride, stride};
         benchmark(o, in, groundtruth.data(), dim_gt, 1, graph, run_symqg_parallel);
+    } else if (o.mode == "pq") {
+        const PQGraph graph(o.index, dim_query, o.degree);
+        const SearchInput in{graph.get_row(0), graph.n, dim_query, graph.get_neighbors(0), graph.degree, query_vectors.data(), n_query,
+                             o.entry.value_or(graph.entry), size_t(o.k), 0, graph.stride, graph.stride};
+        benchmark(o, in, groundtruth.data(), dim_gt, 4, graph, run_edge_pq);
     } else {
         size_t n, base_dim;
         const auto base = read_fvecs<HugePageAllocator<float>>(o.base, n, base_dim);
@@ -194,6 +200,7 @@ void run_search(const Options& o) {
 int main(int argc, char** argv) {
     if (argc < 2 || string(argv[1]) == "--help") {
         cout << "Usage: " << argv[0] << " -codes edge -qg <index> [-degree 32]\n"
+             << "   or: " << argv[0] << " -codes pq -qg <EGPQ index> [-degree 32]\n"
              << "   or: " << argv[0] << " -codes node -base <fvecs> -graph <bin> -codebook <FGNODE01>\n"
              << "All require -query <fvecs> -gt <ivecs> and accept [-entry <id>] [-k 100] [-beam 128,...]\n"
              << "  [-threads <n>] [-trials 5] [-csv <path>] [-ids <prefix>]\n";
