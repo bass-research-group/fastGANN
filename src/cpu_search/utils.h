@@ -22,6 +22,8 @@
 #include <immintrin.h>
 #endif
 
+namespace cpu_search {
+
 typedef uint32_t vidType;
 
 #define QG_BQUERY 6
@@ -253,8 +255,6 @@ inline void rotate_vector(const float* src, float* dst, const float* signs,
     }
     fwht_inplace(dst, padded_dim);
 }
-
-namespace cpu_search {
 
 struct RunStats {
     double runtime = 0, latency = 0, throughput = 0, recall = 0;

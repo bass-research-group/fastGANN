@@ -1,6 +1,6 @@
 // FastScan residual product quantization for SymphonyQG-experiment's EGPQ index.
 // Layout and estimates follow QGEdgePQ (78fba17b). Traversal is the common CPU engine.
-#include "scorers/pq_edge.hpp"
+#include "cpu_search/scorers/pq_edge.hpp"
 
 #include <bit>
 #include <cfloat>
@@ -9,8 +9,8 @@
 #include <stdexcept>
 
 #include "common/host_memory.hpp"
-#include "fastscan_impl.hpp"
-#include "utils.h"
+#include "cpu_search/fastscan_impl.hpp"
+#include "cpu_search/utils.h"
 
 namespace cpu_search {
 

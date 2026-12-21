@@ -11,8 +11,10 @@
 #include <string>
 
 #include "common/host_memory.hpp"
-#include "utils.h"
-#include "fastscan_impl.hpp"
+#include "cpu_search/fastscan_impl.hpp"
+#include "cpu_search/utils.h"
+
+namespace cpu_search {
 
 class QuantizationGraph {
 public:
@@ -198,3 +200,5 @@ private:
     std::unique_ptr<float, decltype(&std::free)> data_{nullptr, std::free};
     std::unique_ptr<float, decltype(&std::free)> signs_{nullptr, std::free};
 };
+
+}  // namespace cpu_search

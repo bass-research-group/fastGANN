@@ -8,8 +8,8 @@
 
 #include <cmath>
 
-#include "fastscan_impl.hpp"
-#include "search.hpp"
+#include "cpu_search/fastscan_impl.hpp"
+#include "cpu_search/search.hpp"
 
 namespace cpu_search {
 

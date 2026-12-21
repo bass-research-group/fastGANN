@@ -1,50 +1,44 @@
 # CPU graph search
 
-`cpu_search` runs squared-L2 beam search with one of three scorers: SymphonyQG per-edge RaBitQ (`rabitq_edge`), per-edge residual PQ (`pq_edge`) or per-node RaBitQ (`rabitq_node`). OpenMP distributes queries across threads. All three use the same beam, visited set, pruning policies and result handling in `include/search.hpp`. Each scorer keeps its header and source together in `include/scorers/`: `<name>.hpp` and `<name>.cpp`.
+`cpu_search` runs squared-L2 beam search with one of three scorers: SymphonyQG per-edge RaBitQ (`rabitq_edge`), per-edge residual PQ (`pq_edge`) or per-node RaBitQ (`rabitq_node`). OpenMP distributes queries across threads. All three use the same beam, visited set, pruning policies and result handling in `src/cpu_search/search.hpp`. Each scorer keeps its header and source together in `src/cpu_search/scorers/`: `<name>.hpp` and `<name>.cpp`.
 
 The visited set is a per-worker, open-addressed hash table with linear probing. In estimate-based search, per-node search starts with a size hint of beam × degree since it records a visit when scoring each neighbor. The two per-edge scorers start with four slots per beam entry since they mark only expanded nodes. The initial capacity is rounded up to a power of two between 128 and 65,536 slots. A table grows when more than half full and reuses its storage across queries. There is no graph-sized bitmap.
 
 ## How this extends ScaleANN beam search
 
-- `cpu_search.cpp` follows the ScaleANN CPU driver. `run_ann_experiment` runs a warm-up and timed passes. `include/utils.h` provides `read_fvecs`, `read_ivecs`, `SearchResult`, `RunStats`, `compute_avg_recall` and `append_stats_to_csv`. The readers use the project’s checked vector files. Each query writes its IDs and distances into flat output rows.
-- `include/search.hpp` generalizes ScaleANN’s `beam_cpu_rabitq` and the parallel branch’s `symqg_parallel` into `beam_cpu_search`. OpenMP distributes queries across workers. Each worker reuses a `frontier`, a `result_pool`, a visited filter and scorer buffers.
-- `include/pqueue.hpp` and `include/hash_filter.hpp` implement the ScaleANN operations used by the loop. `new_pqueue_t<vidType>` keeps packed entries, SIMD insertion and equal-distance ordering. `hash_filter<vidType>` uses linear probing and supports erasing tied evictions. Its size depends on the search workload.
+- `tools/cpu_search.cpp` follows the ScaleANN CPU driver. `run_ann_experiment` runs a warm-up and timed passes. `src/cpu_search/utils.h` provides `read_fvecs`, `read_ivecs`, `SearchResult`, `RunStats`, `compute_avg_recall` and `append_stats_to_csv`. The readers use the project’s checked vector files. Each query writes its IDs and distances into flat output rows.
+- `src/cpu_search/search.hpp` generalizes ScaleANN’s `beam_cpu_rabitq` and the parallel branch’s `symqg_parallel` into `beam_cpu_search`. OpenMP distributes queries across workers. Each worker reuses a `frontier`, a `result_pool`, a visited filter and scorer buffers.
+- `src/cpu_search/pqueue.hpp` and `src/cpu_search/hash_filter.hpp` implement the ScaleANN operations used by the loop. `new_pqueue_t<vidType>` keeps packed entries, SIMD insertion and equal-distance ordering. `hash_filter<vidType>` uses linear probing and supports erasing tied evictions. Its size depends on the search workload.
 - The scorers `RabitqEdgeScorer`, `PQEdgeScorer` and `RabitqNodeScorer` supply `query_prepare` and `scan_all_neighbors`. The SymphonyQG path uses `QuantizationGraph::QueryBuffers`, `QueryFactors` and `scan_all_neighbors_32`. Node search keeps its own exact L2 summation order for reproducibility.
 
 ## Build
 
-From the repository root on an AVX-512 CPU with VNNI, use a C++20 compiler with OpenMP.
+The scorers are part of the fastGANN library and `cpu_search` is one of its tools. Search needs an AVX-512 CPU with VNNI. From a configured build directory:
 
 ```bash
-bash cpu_search/build.sh
-cpu_search/build/cpu_search --help
+cmake --build build --target cpu_search
+build/bin/cpu_search --help
 ```
 
-The script defaults to `g++-12`. Set `CXX=g++` to use the system compiler. Build on the target host because the script uses `-march=native`. It compiles the FastScan scorers in `include/scorers/rabitq_edge.cpp` and `include/scorers/pq_edge.cpp` with `-Ofast`, and the driver and `include/scorers/rabitq_node.cpp` with `-O3`, to preserve their floating-point behavior.
+Build on the target host because the library uses `-march=native`. CMake compiles the FastScan scorers in `src/cpu_search/scorers/rabitq_edge.cpp` and `src/cpu_search/scorers/pq_edge.cpp` with `-Ofast`, and the driver and `src/cpu_search/scorers/rabitq_node.cpp` with `-O3`, to preserve their floating-point behavior.
 
 ## Per-edge RaBitQ (`rabitq_edge`)
 
 ```bash
-cpu_search/build/cpu_search -codes rabitq_edge -qg symqg.index -degree 32 \
+build/bin/cpu_search -codes rabitq_edge -qg symqg.index -degree 32 \
     -query query.fvecs -gt groundtruth.ivecs -k 100 -beam 128,256 -threads 16 -csv rabitq_edge.csv
 ```
 
-Use a SymphonyQG FastScan index with 1-bit codes. Supply its degree (default 32, a multiple of 32) and queries matching the base dimension. The index stores the entry point, base vectors, packed codes, factors and neighbors. The engine reads the interleaved rows directly. It computes the parent's exact distance in SymphonyQG order before scoring neighbors. A child can receive different estimates from different parents until it is expanded. Zero-residual edges with NaN factors use the parent's exact distance.
+Use a SymphonyQG FastScan index with 1-bit codes. `build_edge_rabitq` in `src/preprocessing/codebook/edge_codes.hpp` writes one over any graph file. Supply its degree (default 32, a multiple of 32) and queries matching the base dimension. The index stores the entry point, base vectors, packed codes, factors and neighbors. The engine reads the interleaved rows directly. It computes the parent's exact distance in SymphonyQG order before scoring neighbors. A child can receive different estimates from different parents until it is expanded. Zero-residual edges with NaN factors use the parent's exact distance.
 
 ## Per-edge PQ (`pq_edge`)
 
 ```bash
-cpu_search/build/cpu_search -codes pq_edge -qg graph.pq -degree 32 \
+build/bin/cpu_search -codes pq_edge -qg graph.pq -degree 32 \
     -query query.fvecs -gt groundtruth.ivecs -k 100 -beam 400,500 -threads 16 -csv pq_edge.csv
 ```
 
-Supply an EGPQ file from SymphonyQG-experiment's `QGEdgePQ` (patch 0002, commit `78fba17b`). The index builder is external. With the patched `symphonyqg` module and a loaded SymphonyQG index `qg`, use
-
-```python
-pq = symphonyqg.EdgePQIndex(n, dimension, degree)
-pq.build_from(qg, num_threads=16)
-pq.save("graph.pq")
-```
+Supply an EGPQ file from SymphonyQG-experiment's `QGEdgePQ` (patch 0002, commit `78fba17b`). `build_edge_pq` in `src/preprocessing/codebook/edge_codes.hpp` writes one over any graph file with that builder.
 
 The file includes its graph, entry ID, vectors, biases, centroids, packed codes and rotation signs. The degree must be a multiple of 32 and the dimension rounded up to a power of two must be 64 through 1024. Each edge uses a 4-bit centroid ID per four rotated residual dimensions and one float bias. This costs one packed bit per padded dimension. The CSV `bits` column gives the 4-bit centroid width in this mode.
 
@@ -53,7 +47,7 @@ By default, the engine ranks the beam by approximate distances, then records exa
 ## Per-node RaBitQ (`rabitq_node`)
 
 ```bash
-cpu_search/build/cpu_search -codes rabitq_node -base base.fvecs -graph graph.bin -codebook node4.codebook \
+build/bin/cpu_search -codes rabitq_node -base base.fvecs -graph graph.bin -codebook node4.codebook \
     -query query.fvecs -gt groundtruth.ivecs -k 100 -beam 128,256 -threads 16 -csv rabitq_node.csv
 ```
 

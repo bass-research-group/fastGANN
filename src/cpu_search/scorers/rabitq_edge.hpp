@@ -1,7 +1,7 @@
 #pragma once
 
-#include "qg.hpp"
-#include "search.hpp"
+#include "cpu_search/qg.hpp"
+#include "cpu_search/search.hpp"
 
 namespace cpu_search {
 

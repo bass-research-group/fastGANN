@@ -17,11 +17,11 @@
 #include <utility>
 #include <vector>
 
-#include "huge_vector.hpp"
+#include "cpu_search/huge_vector.hpp"
+#include "cpu_search/search.hpp"
+#include "cpu_search/utils.h"
 #include "io/codebook_file.hpp"
 #include "quant/layout.hpp"
-#include "search.hpp"
-#include "utils.h"
 
 namespace cpu_search {
 

@@ -12,9 +12,9 @@
 #include <type_traits>
 #include <vector>
 
-#include "utils.h"
-#include "pqueue.hpp"
-#include "hash_filter.hpp"
+#include "cpu_search/hash_filter.hpp"
+#include "cpu_search/pqueue.hpp"
+#include "cpu_search/utils.h"
 
 namespace cpu_search {
 

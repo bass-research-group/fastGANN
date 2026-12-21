@@ -14,12 +14,12 @@
 #include <string>
 #include <vector>
 
-#include "utils.h"
-#include "scorers/pq_edge.hpp"
-#include "scorers/rabitq_edge.hpp"
-#include "scorers/rabitq_node.hpp"
-#include "io/graph_file.hpp"
+#include "cpu_search/scorers/pq_edge.hpp"
+#include "cpu_search/scorers/rabitq_edge.hpp"
+#include "cpu_search/scorers/rabitq_node.hpp"
+#include "cpu_search/utils.h"
 #include "index/entry.hpp"
+#include "io/graph_file.hpp"
 
 using namespace std;
 using namespace cpu_search;

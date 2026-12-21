@@ -49,10 +49,12 @@ foreach(_lib CUDA::cudart CUDA::curand)
 endforeach()
 
 # ── The library: the C++ API of include/fastgann/fastgann.hpp, implemented in src/: api/ the public functions,
-# index/ one shard's index and GPU search, preprocessing/ the graph, codebook and cache-rank builders, io/ the files
-# preprocessing writes and search reads, and the internal headers of each subsystem. Users see include/ only. Its
-# build flags and OpenMP reach every target that links it ──
+# index/ one shard's index and GPU search, cpu_search/ the CPU beam search and its scorers, preprocessing/ the graph,
+# codebook and cache-rank builders, io/ the files preprocessing writes and search reads, and the internal headers of
+# each subsystem. Users see include/ only. Its build flags and OpenMP reach every target that links it ──
 add_library(fastgann STATIC src/api/index.cu src/api/build.cpp src/api/files.cpp src/index/qg.cu
+                            src/cpu_search/scorers/rabitq_edge.cpp src/cpu_search/scorers/pq_edge.cpp
+                            src/cpu_search/scorers/rabitq_node.cpp
                             src/preprocessing/graph/symphonyqg_builder.cpp src/preprocessing/codebook/codebook.cpp
                             src/preprocessing/codebook/opq.cpp src/preprocessing/codebook/edge_codes.cpp)
 target_include_directories(fastgann PUBLIC ${PROJECT_SOURCE_DIR}/include PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -60,6 +62,9 @@ target_compile_options(fastgann PUBLIC
     $<$<COMPILE_LANGUAGE:CUDA>:-O3 -Xcompiler=-fopenmp>
     $<$<COMPILE_LANGUAGE:CXX>:-O3 -march=native -fopenmp>)
 target_link_libraries(fastgann PUBLIC CUDA::cudart gomp PRIVATE CUDA::curand)
+# The per-edge CPU scorers keep the fast-math flags of SymphonyQG's search, on compile only: no fast-math startup code
+set_source_files_properties(src/cpu_search/scorers/rabitq_edge.cpp src/cpu_search/scorers/pq_edge.cpp
+    PROPERTIES COMPILE_OPTIONS -Ofast)
 # OPQ training takes an SVD and matrix products from LAPACK and BLAS; without them OPQ codebooks do not build, but load.
 # Unless BLA_VENDOR is given: OpenBLAS, then MKL's sequential layer, then any. Refused: MKL's Intel-threaded layer, which
 # needs Intel's OpenMP runtime beside GCC's and then returns garbage, and 64-bit-integer (ILP64) interfaces
@@ -223,6 +228,9 @@ add_executable(build_graph tools/build_graph.cpp)
 target_link_libraries(build_graph PRIVATE fastgann)
 add_executable(convert_graph tools/convert_graph.cpp)
 target_link_libraries(convert_graph PRIVATE fastgann)
+add_executable(cpu_search tools/cpu_search.cpp)
+target_link_libraries(cpu_search PRIVATE fastgann)
+target_include_directories(cpu_search PRIVATE ${FASTGANN_INTERNAL_INCLUDES})
 
 if(PROJECT_IS_TOP_LEVEL)
     add_subdirectory(examples/cpp)

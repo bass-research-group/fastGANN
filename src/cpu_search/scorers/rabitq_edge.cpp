@@ -1,4 +1,4 @@
-#include "scorers/rabitq_edge.hpp"
+#include "cpu_search/scorers/rabitq_edge.hpp"
 
 namespace cpu_search {
 

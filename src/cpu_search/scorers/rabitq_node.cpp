@@ -1,4 +1,4 @@
-#include "scorers/rabitq_node.hpp"
+#include "cpu_search/scorers/rabitq_node.hpp"
 
 namespace cpu_search {
 
