@@ -11,7 +11,7 @@
  * when no parent is left or after args.max_iter iterations; the iteration count goes to args.iters.
  * @tparam CODEDIM RaBitQ code dimension fixed at compile time, or 0 for runtime padding
  * @tparam DEGREE graph degree fixed at compile time, or graph.degree: 0 for up to SHORT_DEGREE_MAX, LONG_DEGREE above
- * @tparam ELEMENT raw-vector element stored at the start of each row: float, or uint8_t (padded to 16 bytes)
+ * @tparam ELEMENT raw-vector element stored at the start of each row: float, __half or uint8_t (padded to 16 bytes)
  * @tparam FETCH where vectors and lists come from (see Fetch and FetchPolicy): GPU memory, the static cache with direct
  * reads of the missed host rows, or the same with a missed vector deferred until expansion
  * @param graph index rows, empty for a cached search

@@ -19,7 +19,7 @@ static bool parse_int(const char* text, int& out) {
 int main(int argc, char** argv) {
     const auto usage = [&] {
         std::fprintf(stderr,
-                     "Usage: %s <base.fvecs|base.bvecs> <graph> <out.hubrank> [-method hop-degree-path|in-degree]\n"
+                     "Usage: %s <base.fvecs|base.hvecs|base.bvecs> <graph> <out.hubrank> [-method hop-degree-path|in-degree]\n"
                      "       [-hops 4] [-in-degree 2*degree] [-path-steps 2]\n"
                      "  hop-degree-path (default): nodes within -hops of the entry point, then those with in-degree\n"
                      "  at least -in-degree, then by the walks of -path-steps edges into them\n"
@@ -30,7 +30,6 @@ int main(int argc, char** argv) {
     if (argc < 4 || (argc - 4) % 2 != 0) return usage();
     fastgann::Vectors vectors;
     vectors.path = argv[1];
-    vectors.type = vectors.path.ends_with(".bvecs") ? fastgann::DataType::Uint8 : fastgann::DataType::Float32;
     fastgann::CacheRankParams params;
     for (int i = 4; i < argc; i += 2) {
         const std::string flag = argv[i], value = argv[i + 1];

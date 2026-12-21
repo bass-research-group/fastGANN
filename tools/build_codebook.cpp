@@ -11,7 +11,7 @@
 int main(int argc, char** argv) {
     const auto usage = [&] {
         std::fprintf(stderr,
-                     "Usage: %s <base.fvecs|base.bvecs> <out.codebook> [rbq|tbm|pq|opq] [bits|auto] [l2|ip] [subspaces]\n"
+                     "Usage: %s <base.fvecs|base.hvecs|base.bvecs> <out.codebook> [rbq|tbm|pq|opq] [bits|auto] [l2|ip] [subspaces]\n"
                      "  rbq (default): RaBitQ, bits 1, 2, 4, 6 or 8, l2 or ip; auto (default) picks 4 below 207\n"
                      "  dimensions, 2 below 827, else 1. tbm: MSE-only TurboQuant, bits 2, 4 or 6 (auto 4), l2 or ip.\n"
                      "  pq: product quantization, l2 or ip; give both bits (4 or 8 per subspace) and subspaces (a\n"
@@ -23,7 +23,6 @@ int main(int argc, char** argv) {
     if (argc < 3 || argc > 7) return usage();
     fastgann::Vectors vectors;
     vectors.path = argv[1];
-    vectors.type = vectors.path.ends_with(".bvecs") ? fastgann::DataType::Uint8 : fastgann::DataType::Float32;
     fastgann::CodebookParams params;
     const std::string quantizer = argc > 3 ? argv[3] : "rbq";
     const std::string bits = argc > 4 ? argv[4] : "auto";

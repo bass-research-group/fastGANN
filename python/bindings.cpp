@@ -59,16 +59,19 @@ struct PythonVectors {
 
     PythonVectors(std::string path, fg::DataType type) : value{.path = std::move(path), .type = type} {
         if (value.path.empty()) throw std::invalid_argument("Vectors path must not be empty");
+        if (type == fg::DataType::Auto) value.type = fg::vector_file_type(value.path);
     }
 
     explicit PythonVectors(py::handle input) {
         auto array = matrix(input, "Vectors data");
         if (array.dtype().equal(py::dtype::of<float>())) {
             value.type = fg::DataType::Float32;
+        } else if (array.dtype().equal(py::dtype("float16"))) {
+            value.type = fg::DataType::Float16;
         } else if (array.dtype().equal(py::dtype::of<uint8_t>())) {
             value.type = fg::DataType::Uint8;
         } else {
-            throw std::invalid_argument("Vectors data must have dtype float32 or uint8");
+            throw std::invalid_argument("Vectors data must have dtype float32, float16 or uint8");
         }
         value.data = array.data();
         value.n = static_cast<size_t>(array.shape(0));
@@ -157,6 +160,8 @@ PYBIND11_MODULE(_fastgann, m) {
     });
 
     py::enum_<fg::DataType>(m, "DataType")
+        .value("Auto", fg::DataType::Auto)
+        .value("Float16", fg::DataType::Float16)
         .value("Float32", fg::DataType::Float32)
         .value("Uint8", fg::DataType::Uint8);
     py::enum_<fg::Quantizer>(m, "Quantizer")
@@ -265,22 +270,25 @@ PYBIND11_MODULE(_fastgann, m) {
     const fg::GpuLoadParams load_defaults;
     py::class_<fg::GpuLoadParams>(m, "GpuLoadParams")
         .def(py::init([](std::vector<int> devices, const fg::CodebookParams& codebook, fg::Placement placement,
-                         const fg::CacheConfig& cache, bool theta_trace, bool cache_trace) {
-            return fg::GpuLoadParams{std::move(devices), codebook, placement, cache, theta_trace, cache_trace};
+                         const fg::CacheConfig& cache, bool theta_trace, bool cache_trace, fg::DataType dtype) {
+            return fg::GpuLoadParams{std::move(devices), codebook, placement, cache, theta_trace, cache_trace, dtype};
         }), py::arg("devices") = load_defaults.devices, py::arg("codebook") = load_defaults.codebook,
             py::arg("placement") = load_defaults.placement, py::arg("cache") = load_defaults.cache,
-            py::arg("theta_trace") = load_defaults.theta_trace, py::arg("cache_trace") = load_defaults.cache_trace)
+            py::arg("theta_trace") = load_defaults.theta_trace, py::arg("cache_trace") = load_defaults.cache_trace,
+            py::arg("dtype") = load_defaults.dtype)
         .def("__repr__", [](const fg::GpuLoadParams& params) {
             return py::str("GpuLoadParams(devices={}, codebook={!r}, placement={}, cache={!r}, theta_trace={}, "
-                           "cache_trace={})")
-                .format(params.devices, params.codebook, params.placement, params.cache, params.theta_trace, params.cache_trace);
+                           "cache_trace={}, dtype={})")
+                .format(params.devices, params.codebook, params.placement, params.cache, params.theta_trace,
+                        params.cache_trace, params.dtype);
         })
         .def_readwrite("devices", &fg::GpuLoadParams::devices)
         .def_readwrite("codebook", &fg::GpuLoadParams::codebook)
         .def_readwrite("placement", &fg::GpuLoadParams::placement)
         .def_readwrite("cache", &fg::GpuLoadParams::cache)
         .def_readwrite("theta_trace", &fg::GpuLoadParams::theta_trace)
-        .def_readwrite("cache_trace", &fg::GpuLoadParams::cache_trace);
+        .def_readwrite("cache_trace", &fg::GpuLoadParams::cache_trace)
+        .def_readwrite("dtype", &fg::GpuLoadParams::dtype);
 
     const fg::GpuSearchParams search_defaults;
     py::class_<fg::GpuSearchParams>(m, "GpuSearchParams")
@@ -330,7 +338,7 @@ PYBIND11_MODULE(_fastgann, m) {
         .def_readonly("estimates", &fg::SearchStats::estimates);
 
     py::class_<PythonVectors>(m, "Vectors")
-        .def(py::init<std::string, fg::DataType>(), py::arg("path"), py::arg("type") = fg::DataType::Float32)
+        .def(py::init<std::string, fg::DataType>(), py::arg("path"), py::arg("type") = fg::DataType::Auto)
         .def(py::init<py::handle>(), py::arg("data"))
         .def_property_readonly("path", [](const PythonVectors& vectors) { return vectors.value.path; })
         .def_readonly("data", &PythonVectors::data)

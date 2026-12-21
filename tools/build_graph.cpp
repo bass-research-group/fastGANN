@@ -11,7 +11,7 @@
 int main(int argc, char** argv) {
     const auto usage = [&] {
         std::fprintf(stderr,
-                     "Usage: %s <base.fvecs|base.bvecs> <out.graph> [symphonyqg|diskann|cagra] [degree] [ef]\n"
+                     "Usage: %s <base.fvecs|base.hvecs|base.bvecs> <out.graph> [symphonyqg|diskann|cagra] [degree] [ef]\n"
                      "          [iterations] [threads] [-alpha A] [-intermediate D]\n"
                      "  An L2 graph by SymphonyQG's builder (the default), DiskANN's or CAGRA's: degree (default 32) is a\n"
                      "  multiple of 32 for SymphonyQG, 2 or more for the others; ef (default 400) candidates per node, not\n"
@@ -25,7 +25,6 @@ int main(int argc, char** argv) {
     if (argc < 3) return usage();
     fastgann::Vectors vectors;
     vectors.path = argv[1];
-    vectors.type = vectors.path.ends_with(".bvecs") ? fastgann::DataType::Uint8 : fastgann::DataType::Float32;
     fastgann::GraphBuilder builder = fastgann::GraphBuilder::SymphonyQG;
     const std::string name = argc > 3 ? argv[3] : "";
     if (name == "diskann") builder = fastgann::GraphBuilder::DiskANN;

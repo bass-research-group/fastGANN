@@ -7,6 +7,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "fastgann/fastgann.hpp"
 #include "search/adaptive_search.cuh"
 
 typedef void (*SearchKernel)(SearchArgs, GraphView, CodeView, CacheView);
@@ -20,7 +21,7 @@ struct KernelKey {
     int qbits;         // code bits per dimension
     int code_dims;     // compile-time code dimension from SEARCH_SHAPES, or 0 for runtime
     int degree;        // graph degree; degree 32, short and long lists have kernels of their own
-    bool uint8_rows;   // rows store the raw vector as uint8
+    fastgann::DataType dtype;  // raw vector storage
 };
 
 /**
@@ -52,15 +53,15 @@ static SearchKernel pick_shape(int code_dims, NEXT next) {
 /**
  * @brief Whether a combination is compiled.
  *
- * Every width of the quantizers (node_valid) at degree 32, runtime or LONG_DEGREE, float or uint8 rows; SEARCH_SHAPES
+ * Every width of the quantizers (node_valid) at degree 32, runtime or LONG_DEGREE, fp32, fp16 or uint8 rows; SEARCH_SHAPES
  * for RaBitQ float rows. Every instance serves split slots and packed records (node_load).
- * CODEDIM and DEGREE are 0 for runtime; byte means the rows store the raw vector as uint8.
+ * CODEDIM and DEGREE are 0 for runtime.
  */
-template <QuantType QUANT, int BITS, int CODEDIM, int DEGREE, bool byte>
+template <QuantType QUANT, int BITS, int CODEDIM, int DEGREE, fastgann::DataType TYPE>
 static constexpr bool compiled() {
     if (DEGREE != 0 && DEGREE != 32 && DEGREE != LONG_DEGREE) return false;
     if constexpr (CODEDIM != 0) {
-        if (QUANT != QUANT_RBQ || byte) return false;
+        if (QUANT != QUANT_RBQ || TYPE != fastgann::DataType::Float32) return false;
         bool shaped = false;
         for (const auto& shape : SEARCH_SHAPES) shaped |= shape[0] == BITS && shape[1] == CODEDIM;
         if (!shaped) return false;
@@ -72,10 +73,13 @@ static constexpr bool compiled() {
  * @brief The QuantizedPrunedBeamSearch instance of a combination, or nullptr when compiled() refuses it; every FETCH
  * serves every compiled combination.
  */
-template <QuantType QUANT, int BITS, int CODEDIM, int DEGREE, bool byte, Fetch FETCH = FETCH_RESIDENT>
+template <QuantType QUANT, int BITS, int CODEDIM, int DEGREE, fastgann::DataType TYPE, Fetch FETCH = FETCH_RESIDENT>
 static SearchKernel instance() {
-    if constexpr (compiled<QUANT, BITS, CODEDIM, DEGREE, byte>()) {
-        return QuantizedPrunedBeamSearch<QUANT, BITS, CODEDIM, DEGREE, std::conditional_t<byte, uint8_t, float>, FETCH>;
+    if constexpr (compiled<QUANT, BITS, CODEDIM, DEGREE, TYPE>()) {
+        using fastgann::DataType;
+        using Row = std::conditional_t<TYPE == DataType::Float16, __half,
+                    std::conditional_t<TYPE == DataType::Uint8, uint8_t, float>>;
+        return QuantizedPrunedBeamSearch<QUANT, BITS, CODEDIM, DEGREE, Row, FETCH>;
     } else {
         return nullptr;
     }
@@ -98,7 +102,8 @@ static SearchKernel select_kernel(KernelKey key) {
         return pick<1, 2, 4, 6, 8>(k.qbits, [&](auto b) {
         return pick_shape<decltype(b)::value>(k.code_dims, [&](auto c) {
         return pick<0, 32, LONG_DEGREE>(k.degree, [&](auto d) {
-        return pick<false, true>(k.uint8_rows, [&](auto u) {
+        using fastgann::DataType;
+        return pick<DataType::Float32, DataType::Float16, DataType::Uint8>(k.dtype, [&](auto u) {
             return instance<decltype(q)::value, decltype(b)::value, decltype(c)::value, decltype(d)::value,
                             decltype(u)::value, FETCH>();
         }); }); }); }); });

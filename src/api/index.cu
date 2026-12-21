@@ -19,6 +19,7 @@
 #include "common/log.hpp"
 #include "common/types.hpp"
 #include "common/utils.cuh"
+#include "index/entry.hpp"
 #include "index/qg.hpp"
 #include "io/codebook_file.hpp"
 #include "io/graph_file.hpp"
@@ -31,16 +32,57 @@
 namespace fastgann {
 namespace {
 
-/** @brief Build a shard's host index (not yet on a GPU) from its vector file or in-memory vectors of T. */
-template <typename T>
-std::unique_ptr<QuantizationGraph> load_graph(const Shard& shard, const CodebookSource& codebook, size_t n, size_t dim,
-                                              int degree, MetricType metric) {
-    if (!shard.vectors.path.empty()) {
-        return std::make_unique<QuantizationGraph>(n, dim, degree, shard.graph, codebook,
-                                                   VectorFile<T>{shard.vectors.path}, metric);
+// Only the input row is buffered. Stored rows go straight into their final padded slots.
+template <typename In>
+void convert_row(const std::vector<In>& row, void* dst, DataType storage, size_t i) {
+    for (size_t j = 0; j < row.size(); ++j) {
+        const float x = static_cast<float>(row[j]);
+        if (storage == DataType::Float32) {
+            static_cast<float*>(dst)[j] = x;
+        } else if (storage == DataType::Float16) {
+            if (!std::isfinite(x) || std::abs(x) > 65504.0f)
+                throw std::invalid_argument("Expected a finite value in FP16 range at row " + std::to_string(i) +
+                                            ", column " + std::to_string(j));
+            static_cast<__half*>(dst)[j] = __float2half_rn(x);
+        } else {
+            if (!(x >= 0 && x <= 255 && x == std::trunc(x)))
+                throw std::invalid_argument("Uint8 requires integers in [0,255] at row " + std::to_string(i) +
+                                            ", column " + std::to_string(j));
+            static_cast<uint8_t*>(dst)[j] = static_cast<uint8_t>(x);
+        }
     }
-    return std::make_unique<QuantizationGraph>(n, dim, degree, shard.graph, codebook,
-                                               static_cast<const T*>(shard.vectors.data), metric);
+}
+
+std::unique_ptr<QuantizationGraph> load_graph(const Shard& shard, const CodebookSource& codebook, size_t n,
+                                              size_t dim, int degree, MetricType metric, DataType storage) {
+    const auto input = input_type(shard.vectors);
+    VectorRows rows(shard.vectors, dim);
+    INDEX_T entry = UINT32_MAX;
+    auto load = [&](auto&& source) {
+        return std::make_unique<QuantizationGraph>(n, dim, degree, shard.graph, codebook, metric, storage, entry, source);
+    };
+    if (input == storage) return load(rows);
+
+    log_info("Converting raw vectors: %s -> %s (%zu -> %zu bytes per vector)\n",
+             dtype_name(input), dtype_name(storage), dim * element_bytes(input), dim * element_bytes(storage));
+    if (input == DataType::Float32 && storage == DataType::Float16) {
+        log_warn("FP32 -> FP16 rounds base vectors and may reduce recall\n");
+        // Saved cache ranks depend on the original entry. Only this conversion can change it.
+        entry = compute_entry_point(BaseRows(shard.vectors));
+    }
+    auto convert = [&]<typename In>() {
+        std::vector<In> row(dim);
+        return load([&](size_t i, void* dst) {
+            rows(i, row.data());
+            convert_row(row, dst, storage, i);
+        });
+    };
+    switch (input) {
+        case DataType::Float32: return convert.template operator()<float>();
+        case DataType::Float16: return convert.template operator()<__half>();
+        case DataType::Uint8: return convert.template operator()<uint8_t>();
+        default: throw std::invalid_argument("Invalid input dtype");
+    }
 }
 
 double gib(double bytes) { return bytes / 1073741824.0; }
@@ -84,17 +126,19 @@ GpuIndex GpuIndex::load(const std::vector<Shard>& shards, const GpuLoadParams& p
     auto impl = std::make_unique<Impl>();
     Impl& x = *impl;
     const size_t count = shards.size();
-    const DataType type = shards[0].vectors.type;
+    const DataType type = input_type(shards[0].vectors);
+    const DataType storage = params.dtype == DataType::Auto ? type : params.dtype;
+    element_bytes(storage);  // validate even if the vectors come from a pointer
 
     // [1] shapes, degree and metric, the same for every shard; a shard's ids follow the shards before it
     std::vector<size_t> sizes(count);
     for (size_t s = 0; s < count; ++s) {
         const Shard& shard = shards[s];
         const Vectors& v = shard.vectors;
-        if (v.type != type) throw std::invalid_argument("Every shard needs the same data type");
+        if (input_type(v) != type) throw std::invalid_argument("Every shard needs the same data type");
         if (v.path.empty() == (v.data == nullptr)) throw std::invalid_argument("Give a vectors path or data, not both");
         size_t n = v.n, dim = v.dim;
-        if (!v.path.empty()) file_shape(v.path, type == DataType::Uint8 ? 1 : 4, n, dim);
+        if (!v.path.empty()) file_shape(v.path, element_bytes(type), n, dim);
         if (n == 0 || dim == 0) throw std::invalid_argument("Empty base vectors");
         const LogPrefix tag(count > 1 ? "[shard " + std::to_string(s) + "] " : std::string());
         log_info("Loading data: n=%zu, dim=%zu\n", n, dim);
@@ -155,9 +199,7 @@ GpuIndex GpuIndex::load(const std::vector<Shard>& shards, const GpuLoadParams& p
             const Shard& shard = shards[s];
             const CodebookSource codebook = shard.codebook.empty() ? CodebookSource(images[s], "the built codebook")
                                                                    : CodebookSource(shard.codebook);
-            auto graph = type == DataType::Uint8
-                ? load_graph<uint8_t>(shard, codebook, sizes[s], x.dim, x.degree, x.metric)
-                : load_graph<float>(shard, codebook, sizes[s], x.dim, x.degree, x.metric);
+            auto graph = load_graph(shard, codebook, sizes[s], x.dim, x.degree, x.metric, storage);
             std::vector<char>().swap(images[s]);
             graph->theta_trace = params.theta_trace;
             graph->cache_trace = params.cache_trace;

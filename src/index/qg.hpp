@@ -30,15 +30,10 @@
 
 class CacheHost;
 
-/** @brief Tag that passes the element type (float or uint8_t) of the raw rows an index loads. */
-template <typename T>
-struct RowType {};
-
 /**
  * @brief Host quantized graph for the estimate-pruned beam search: one code per node against a global centroid.
  *
- * A node row of row_offset_ floats holds the raw vector (dim floats padded to 4, or dim bytes padded to a 16-byte
- * multiple) and the neighbor ids at get_neighbor_offset; the codes and factors live in their own buffers.
+ * A node row of row_offset_ floats holds the raw vector (padded to 16 bytes) and the neighbor ids at get_neighbor_offset; the codes and factors live in their own buffers.
  */
 class QuantizationGraph {
 public:
@@ -47,34 +42,12 @@ public:
      *
      * File formats: the codebook in io/codebook_file.hpp; the graph in io/graph_file.hpp.
      *
-     * @tparam T raw-vector element, float or uint8_t
-     * @param base n x dim raw vectors in the codebook's id order
-     * @param metric must match the codebook
+     * @param source writes the next raw vector into a row of the requested storage type.
      */
-    template <typename T>
-    QuantizationGraph(size_t n, size_t dim, int degree, const std::string& graph_path,
-                      const CodebookSource& codebook, const T* base, MetricType metric)
-        : QuantizationGraph(n, dim, degree, graph_path, codebook, metric, RowType<T>{},
-                            [base, dim](size_t i, void* row) { std::memcpy(row, base + i * dim, dim * sizeof(T)); }) {}
-
-    /** @brief Load as above, streaming the raw vectors, in the codebook's id order, from their file into the rows. */
-    template <typename T>
-    QuantizationGraph(size_t n, size_t dim, int degree, const std::string& graph_path,
-                      const CodebookSource& codebook, const VectorFile<T>& base, MetricType metric)
-        : QuantizationGraph(n, dim, degree, graph_path, codebook, metric, RowType<T>{},
-                            VectorRows<T>(base.path, n, dim)) {}
-
-private:
-    /**
-     * @brief The load both public constructors share.
-     * @tparam Source callable source(i, row) that writes node i's raw vector, called for i = 0..n-1 in order
-     */
-    template <typename T, typename Source>
+    template <typename Source>
     QuantizationGraph(size_t n, size_t dim, int degree, const std::string& graph_path, const CodebookSource& codebook,
-                      MetricType metric, RowType<T>, Source&& source)
-        : num_nodes_(n), dim_(dim), degree_(degree), entry_point_(UINT32_MAX), metric_(metric),
-          byte_(std::is_same_v<T, uint8_t>) {
-        static_assert(std::is_same_v<T, float> || std::is_same_v<T, uint8_t>, "Node rows hold float or uint8 vectors");
+                      MetricType metric, fastgann::DataType dtype, INDEX_T entry, Source&& source)
+        : num_nodes_(n), dim_(dim), degree_(degree), entry_point_(entry), metric_(metric), dtype_(dtype) {
         if (degree <= 0) throw std::runtime_error("The graph degree must be positive, not " + std::to_string(degree));
 
         // [1] codebook header, rotation and centroid
@@ -151,7 +124,7 @@ private:
 
         // [3] layout: rows of raw vector then neighbors, 16-byte stride for float4 loads; codes in node_slot slots
         bitcode_words_ = quant_words(padded_dim_, code_bits_);
-        neighbor_offset_ = byte_ ? ((dim + 15) & ~size_t(15)) / 4 : (dim + 3) & ~size_t(3);
+        neighbor_offset_ = ((dim * element_bytes(dtype_) + 15) & ~size_t(15)) / sizeof(float);
         row_offset_ = (neighbor_offset_ + degree + 3) & ~size_t(3);
         nodestride_ = node_slot(bitcode_words_ * 4);
 
@@ -177,7 +150,7 @@ private:
         if (!fg) throw std::runtime_error("Truncated node graph");
         data_ = std::move(rows);
         log_info("Loaded index: %s %d-bit, %zu nodes, dim %zu, degree %d, %s rows\n", opq_ ? "opq" : quant_name(quant_type_),
-                code_bits_, n, dim, degree, byte_ ? "uint8" : "fp32");
+                code_bits_, n, dim, degree, dtype_name(dtype_));
     }
 
 public:
@@ -242,9 +215,6 @@ public:
     inline MetricType get_metric() const { return metric_; }
     inline QuantType get_quant() const { return quant_type_; }
     inline int get_bits() const { return code_bits_; }
-    /** @brief Return whether the rows store the raw vector as uint8. */
-    inline bool is_byte() const { return byte_; }
-
     /** @brief Return the float offset of the neighbor IDs in a row. */
     inline size_t get_neighbor_offset() const { return neighbor_offset_; }
     /** @brief Return the row stride in floats. */
@@ -334,7 +304,7 @@ private:
     QuantType quant_type_ = QUANT_RBQ;
     int code_bits_ = 1;
     MetricType metric_ = METRIC_L2;
-    bool byte_ = false;
+    fastgann::DataType dtype_;
     // codes: rotation, centroid (get_center), codes in nodestride_ slots, nodefactn_ factors per node
     std::vector<float> rotation_;  // RaBitQ signs, TurboQuant Haar rows, or PQ codewords (then OPQ's R)
     std::vector<float> center_;

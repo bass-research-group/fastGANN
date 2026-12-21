@@ -10,7 +10,7 @@
 int main(int argc, char** argv) {
     const auto usage = [&] {
         std::fprintf(stderr,
-                     "Usage: %s <base.fvecs|base.bvecs> <graph> <out.index> [-quantizer rabitq|pq] [-threads 0]\n"
+                     "Usage: %s <base.fvecs|base.hvecs|base.bvecs> <graph> <out.index> [-quantizer rabitq|pq] [-threads 0]\n"
                      "  rabitq (default): 1 bit per dimension of each edge; pq: 4 bits per 4 dimensions\n"
                      "  -threads 0 uses all cores\n",
                      argv[0]);
@@ -19,7 +19,6 @@ int main(int argc, char** argv) {
     if (argc < 4 || (argc - 4) % 2 != 0) return usage();
     fastgann::Vectors vectors;
     vectors.path = argv[1];
-    vectors.type = vectors.path.ends_with(".bvecs") ? fastgann::DataType::Uint8 : fastgann::DataType::Float32;
     fastgann::EdgeIndexParams params;
     for (int i = 4; i < argc; i += 2) {
         const std::string flag = argv[i], value = argv[i + 1];

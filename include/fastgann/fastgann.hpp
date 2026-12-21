@@ -20,8 +20,11 @@ namespace fastgann {
  */
 enum class LogLevel : int { error = 0, warn = 1, info = 2, debug = 3 };
 
-/** @brief Element type of the base vectors: Float32 (.fvecs, float data) or Uint8 (.bvecs, uint8_t data). */
-enum class DataType { Float32, Uint8 };
+/** @brief Raw vector elements. Float16 uses IEEE binary16, with no scaling. */
+enum class DataType { Float32, Uint8, Float16, Auto };
+
+/** @brief Infer a vector file's element type from its extension. Unknown extensions default to Float32. */
+DataType vector_file_type(const std::string& path);
 
 /**
  * @brief Codebook quantizer for L2 or inner product: RaBitQ, MSE-only TurboQuant, PQ or OPQ (PQ after a learned
@@ -57,18 +60,18 @@ enum class CacheMiss { Direct, Delayed };
 inline constexpr double MAX_CACHE = std::numeric_limits<double>::infinity();
 
 /**
- * @brief Base vectors of one shard: a .fvecs/.bvecs file streamed into the index, or n x dim vectors in host memory.
+ * @brief Base vectors of one shard: a .fvecs/.hvecs/.bvecs file streamed into the index, or n x dim vectors in host memory.
  *
  * Give exactly one of path and data. The rows must be in the id order of the shard's graph and codebook.
  */
 struct Vectors {
-    /** @brief A .fvecs (Float32) or .bvecs (Uint8) file: each row an int32 dimension, then dim values. */
+    /** @brief A .fvecs (Float32), .hvecs (Float16) or .bvecs (Uint8) file: each row an int32 dimension, then dim values. */
     std::string path;
     /** @brief n x dim row-major vectors of the given type; read during a load or build only. */
     const void* data = nullptr;
     size_t n = 0, dim = 0;                // with data; read from the file with path
-    /** @brief Element type of the file or the data; every shard of an index uses the same type. */
-    DataType type = DataType::Float32;
+    /** @brief Input type, common to all shards. Auto infers from the file or assumes Float32 for a pointer. */
+    DataType type = DataType::Auto;
 };
 
 /**
@@ -180,6 +183,9 @@ struct GpuLoadParams {
     CacheConfig cache;                    // used only by a shard that loads out-of-core
     bool theta_trace = false;             // print the theta planner's choices at each search
     bool cache_trace = false;             // print the cache size and, at each search, its counters
+    /** @brief Raw storage on every shard. Auto preserves the input. Queries and scores always use float.
+     * Float16 may round values. Conversion to Uint8 requires integers in [0,255]. */
+    DataType dtype = DataType::Auto;
 };
 
 /** @brief Parameters of one GpuIndex::search. */
@@ -267,7 +273,7 @@ public:
      * Inner-product distances come back negated, so smaller is nearer under both metrics. One search at a time per
      * GpuIndex.
      *
-     * @param queries nq x dim floats on the host, also for a Uint8 index
+     * @param queries nq x dim floats on the host, for all storage types
      * @param nq number of queries, below 2^31
      * @param ids nq x k host buffer of result ids
      * @param dists nq x k host buffer of result distances
@@ -455,9 +461,9 @@ struct Rows {
 };
 
 /**
- * @brief Read a .fvecs or .bvecs file (by its extension) as floats, e.g. the queries of GpuIndex::search.
+ * @brief Read a .fvecs, .hvecs or .bvecs file (by its extension) as floats, e.g. the queries of GpuIndex::search.
  *
- * @param path a .fvecs file (rows of an int32 dimension, then dim floats) or a .bvecs file (dim uint8 values)
+ * @param path a .fvecs file (rows of an int32 dimension, then dim floats) or its .hvecs or .bvecs equivalent
  * @throws std::runtime_error when the file cannot be read or its rows are not all of one dimension
  */
 Rows<float> read_vectors(const std::string& path);
