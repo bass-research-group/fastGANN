@@ -22,7 +22,7 @@ How fastGANN compares with other GPU ANNS methods (fastGANN's speedup over each,
 
 | Method | Search speed | Scale beyond one GPU | Tuning | Graphs and quantizers |
 |---|---|---|---|---|
-| [CAGRA (cuVS)](https://github.com/NVIDIA/cuvs) | **6.5×** on L40S, 4.4× on H200 (geomean, 6 datasets of 1M) | Multi-GPU; no out-of-core (OOM on T2I-1B with 4×H200) | Kernel and team size auto-chosen | Own graph (kNN graph + rank-based pruning), degree 64; fp32 or VPQ by default |
+| [CAGRA (cuVS)](https://github.com/NVIDIA/cuvs) | **6.5×** on L40S, 4.4× on H200 (geomean) | Multi-GPU; no out-of-core: OOM on T2I-1B, 4×H200 | Kernel and team size auto-chosen | Own graph (kNN + rank based pruning), degree 64; fp32/VPQ |
 | [PathWeaver](https://github.com/AIS-SNU/PathWeaver) | **5.2×** on L40S, 5.5× on H200 | Multi-GPU; no out-of-core; per-edge codes inflate index: OOM on SIFT100M, 1×A100 | Fixed defaults; best prune ratio and cool-down need a per-dataset sweep | CAGRA graph (degree 64) + per-edge sign vector (1 bit/dim) |
 | [Jasper](https://github.com/saltsystemslab/Jasper) | **4.6×** on L40S, 11.0× on H200 | Single GPU, in-memory | Fixed R = 64; block size set by dimension | Own Vamana graph with batch updates; fp16 or 4-bit RaBitQ |
 | [IVF-RaBitQ](https://github.com/Stardust-SJF/cuvs_rabitq) | **12.8×** on L40S (7.3–25.3×), 23.7× on H200 | Single GPU, in-memory | Bits/dim set by hand (default 8) | IVF, no graph; extended RaBitQ, no exact rerank |
