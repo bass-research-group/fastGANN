@@ -18,6 +18,8 @@
 
 namespace cpu_search {
 
+enum class Pruning { estimate, tail, ratio, exact };
+
 struct SearchInput {
   const float* base;     // n rows of dim floats
   size_t n;
@@ -32,6 +34,8 @@ struct SearchInput {
   // Strides in elements. Separate files default to contiguous rows.
   size_t base_stride = dim;
   size_t edge_stride = degree;
+  Pruning pruning = Pruning::estimate;
+  float threshold = 1.0f;
 
   const float* get_row(vidType node) const { return base + size_t(node) * base_stride; }
   const vidType* get_neighbors(vidType node) const { return edges + size_t(node) * edge_stride; }
@@ -53,6 +57,124 @@ struct SearchInput {
     prefetch_range(current + i / sizeof(float), std::min(bytes - i, size_t{512}));
 }
 
+// Q-prune ranks every admitted candidate by exact squared L2. A rejected
+// neighbor remains eligible from a different parent, as in BSC ratio search.
+template <typename Scorer, typename Index>
+void beam_qprune(const Index& index, const SearchInput& in, vidType* ids, float* distances, SearchResult* counts) {
+  const auto policy = in.pruning;
+  const size_t keep = policy == Pruning::ratio
+      ? std::max(size_t{1}, size_t(float(in.degree) * (1.0f - in.threshold))) : in.degree;
+
+#pragma omp parallel
+  {
+    Scorer scorer{index};
+    new_pqueue_t<vidType> frontier(in.beam_size);
+    hash_filter<vidType> visited(std::min(in.n, in.beam_size * in.degree));
+    std::vector<float> estimates(in.degree);
+    std::vector<uint8_t> active(in.degree);
+    std::vector<Candidate> pending(in.degree);
+
+#pragma omp for schedule(dynamic, 1)
+    for (int64_t q = 0; q < int64_t(in.n_query); ++q) {
+      SearchResult work;
+      const float* query = in.query_vectors + size_t(q) * in.dim;
+      const auto exact = [&](vidType id) { return scorer.exact(in.get_row(id), query, in.dim); };
+      frontier.clear();
+      visited.clear();
+      visited.add(in.entry_point);
+      frontier.push(in.entry_point, exact(in.entry_point));
+      work.dist_cmps = 1;
+
+      const auto visit = [&](const auto* prepared) {
+        while (frontier.has_unexpanded()) {
+          const size_t at = frontier.get_next_index();
+          const vidType parent = frontier[at];
+          const float parent_dist = frontier.get_dist(at);
+          frontier.set_front_expanded();
+          ++work.iters;
+          const vidType* neighbors = in.get_neighbors(parent);
+          if (frontier.has_unexpanded())
+            prefetch_range(in.get_neighbors(frontier[frontier.get_next_index()]), in.degree * sizeof(vidType));
+
+          constexpr bool filtered = !std::is_same_v<decltype(prepared), const void*>;
+          if constexpr (filtered) {
+            if constexpr (Scorer::mark_on_score) {
+              for (size_t j = 0; j < in.degree; ++j) {
+                active[j] = !visited.contains(neighbors[j]);
+                if (active[j]) scorer.prefetch(neighbors[j]);
+                work.dist_est += active[j];
+              }
+            } else {
+              work.dist_est += in.degree;
+            }
+            prepared->scan_all_neighbors(parent, parent_dist, neighbors, in.degree, active.data(), estimates.data());
+          }
+
+          size_t count = 0;
+          const bool tail = policy == Pruning::tail && frontier.is_full();
+          const float limit = tail ? in.threshold * frontier.get_tail_dist() : FLT_MAX;
+          for (size_t j = 0; j < in.degree; ++j) {
+            const auto id = neighbors[j];
+            float estimate = 0;
+            if constexpr (filtered) {
+              if constexpr (Scorer::mark_on_score) {
+                if (!active[j]) continue;
+              }
+              estimate = estimates[j];
+              if (tail && estimate >= limit) continue;
+              if (policy == Pruning::ratio && !Scorer::mark_on_score && visited.contains(id)) continue;
+            }
+            if (policy != Pruning::ratio) {
+              if (!visited.add(id)) continue;
+              prefetch_range(in.get_row(id), in.dim * sizeof(float));
+            }
+            pending[count++] = Candidate(id, estimate);
+          }
+          if (policy == Pruning::ratio) {
+            if (count > keep) {
+              std::nth_element(pending.begin(), pending.begin() + keep, pending.begin() + count,
+                  [](const Candidate& a, const Candidate& b) {
+                    return a.distance < b.distance || (a.distance == b.distance && a.id < b.id);
+                  });
+              count = keep;
+            }
+            size_t n = 0;
+            for (size_t j = 0; j < count; ++j) {
+              const auto id = pending[j].id;
+              if (!visited.add(id)) continue;
+              prefetch_range(in.get_row(id), in.dim * sizeof(float));
+              pending[n++].id = id;
+            }
+            count = n;
+          }
+          work.dist_cmps += count;
+          for (size_t j = 0; j < count; ++j) {
+            const auto id = pending[j].id;
+            const float d = exact(id);
+            if (!frontier.is_full() || d < frontier.get_tail_dist()) frontier.push(id, d);
+          }
+        }
+      };
+      if (policy == Pruning::exact) {
+        visit(static_cast<const void*>(nullptr));
+      } else {
+        const auto prepared = scorer.query_prepare(query);
+        visit(&prepared);
+      }
+      for (vidType id = 0; frontier.size() < in.K && id < in.n; ++id) {
+        if (!visited.add(id)) continue;
+        frontier.push(id, exact(id));
+        ++work.extra_dist_cmps;
+      }
+      if (counts) counts[q] = work;
+      for (size_t j = 0; j < in.K; ++j) {
+        ids[q * in.K + j] = frontier[j];
+        distances[q * in.K + j] = frontier.get_dist(j);
+      }
+    }
+  }
+}
+
 // BSC beam_cpu_rabitq generalized to one traversal for all neighbor codes.
 // Edge estimates depend on the parent, so only expanded IDs enter the filter.
 // Node estimates are reusable and enter the filter when first scored.
@@ -65,6 +187,9 @@ void beam_cpu_search(const Index& index, const SearchInput& in, vidType* all_res
   if (in.K == 0 || in.K > in.n) throw std::invalid_argument("K must be in [1, n]");
   if (in.beam_size < in.K) throw std::invalid_argument("Beam must be at least K");
   if (in.entry_point >= in.n) throw std::invalid_argument("Entry point is out of range");
+
+  if (in.pruning != Pruning::estimate)
+    return beam_qprune<Scorer>(index, in, all_results, distances, counts);
 
   const size_t vector_bytes = in.dim * sizeof(float);
   const size_t edge_bytes = in.degree * sizeof(vidType);

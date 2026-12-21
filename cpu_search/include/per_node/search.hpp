@@ -50,8 +50,12 @@ struct NodeScorer {
   }
 };
 
-// Node search omits work counters in the timed path.
-inline void run_node_rabitq(const NodeCodes& codes, const SearchInput& in, vidType* ids, float* distances, cpu_search::SearchResult*) {
+// Estimate-based node search omits work counters in the timed path.
+inline void run_node_rabitq(const NodeCodes& codes, const SearchInput& in, vidType* ids, float* distances, cpu_search::SearchResult* counts) {
+  if (in.pruning != cpu_search::Pruning::estimate) {
+    if (codes.bits != 4) throw std::invalid_argument("Q-prune requires 4-bit node codes");
+    return cpu_search::beam_cpu_search<NodeScorer<4>>(codes, in, ids, distances, counts);
+  }
   switch (codes.bits) {
     case 1: return cpu_search::beam_cpu_search<NodeScorer<1>>(codes, in, ids, distances);
     case 2: return cpu_search::beam_cpu_search<NodeScorer<2>>(codes, in, ids, distances);

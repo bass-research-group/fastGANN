@@ -31,6 +31,9 @@ struct Options {
     optional<vidType> entry;
     int k = 100, degree = 32, trials = 5;
     vector<int> beams{128};
+    Pruning pruning = Pruning::estimate;
+    float threshold = 1.0f;
+    bool threshold_set = false;
 };
 
 int number(const string& arg, const string& value) {
@@ -61,6 +64,18 @@ Options parse(int argc, char** argv) {
         else if (arg == "-entry") o.entry = number(arg, value);
         else if (arg == "-k") o.k = number(arg, value);
         else if (arg == "-trials") o.trials = number(arg, value);
+        else if (arg == "-pruning") {
+            if (value == "tail") o.pruning = Pruning::tail;
+            else if (value == "ratio") o.pruning = Pruning::ratio;
+            else if (value == "exact") o.pruning = Pruning::exact;
+            else if (value == "estimate") o.pruning = Pruning::estimate;
+            else throw invalid_argument("Unknown pruning policy");
+        } else if (arg == "-threshold") {
+            size_t end = 0;
+            o.threshold = stof(value, &end);
+            if (end != value.size() || !isfinite(o.threshold)) throw invalid_argument("Invalid threshold");
+            o.threshold_set = true;
+        }
         else if (arg == "-threads") omp_set_num_threads(number(arg, value));
         else if (arg == "-degree") {
             o.degree = number(arg, value);
@@ -84,6 +99,11 @@ Options parse(int argc, char** argv) {
     } else throw invalid_argument("Specify -codes edge, node or pq");
     if (o.query.empty() || o.gt.empty()) throw invalid_argument("Missing -query or -gt");
     if (*min_element(o.beams.begin(), o.beams.end()) < o.k) throw invalid_argument("Every beam must be at least k");
+    if (o.pruning == Pruning::ratio && (!o.threshold_set || o.threshold < 0 || o.threshold >= 1))
+        throw invalid_argument("Ratio pruning needs -threshold in [0,1)");
+    if (o.pruning == Pruning::tail && o.threshold <= 0) throw invalid_argument("Beam-tail multiplier must be positive");
+    if (o.threshold_set && o.pruning != Pruning::tail && o.pruning != Pruning::ratio)
+        throw invalid_argument("-threshold requires -pruning tail or ratio");
     return o;
 }
 
@@ -149,7 +169,9 @@ void benchmark(const Options& o, SearchInput in, const vidType* groundtruth, siz
     }
     cout << "codes=" << o.mode << " bits=" << bits << " nodes=" << in.n << " dim=" << in.dim
          << " degree=" << in.degree << " entry_point=" << in.entry_point << " threads=" << actual_threads << '\n';
-    SearchOutput output(in, o.mode != "node");
+    in.pruning = o.pruning;
+    in.threshold = o.threshold;
+    SearchOutput output(in, o.mode != "node" || in.pruning != Pruning::estimate);
     ofstream csv;
     if (!o.csv.empty()) csv = open_csv(o.csv);
     for (int beam : o.beams) {
@@ -203,6 +225,7 @@ int main(int argc, char** argv) {
              << "   or: " << argv[0] << " -codes pq -qg <EGPQ index> [-degree 32]\n"
              << "   or: " << argv[0] << " -codes node -base <fvecs> -graph <bin> -codebook <FGNODE01>\n"
              << "All require -query <fvecs> -gt <ivecs> and accept [-entry <id>] [-k 100] [-beam 128,...]\n"
+             << "  [-pruning estimate|tail|ratio|exact] [-threshold <tail multiplier or prune fraction>]\n"
              << "  [-threads <n>] [-trials 5] [-csv <path>] [-ids <prefix>]\n";
         return argc < 2;
     }

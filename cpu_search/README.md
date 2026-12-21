@@ -48,7 +48,7 @@ pq.save("graph.pq")
 
 The file includes its graph, entry ID, vectors, biases, centroids, packed codes and rotation signs. The degree must be a multiple of 32 and the dimension rounded up to a power of two must be 64 through 1024. Each edge uses a 4-bit centroid ID per four rotated residual dimensions and one float bias. This costs one packed bit per padded dimension. The CSV `bits` column gives the 4-bit centroid width in this mode.
 
-The engine ranks the beam by approximate distances, then records exact squared L2 distances for expanded vertices. Q-prune, which uses the estimate as a filter before scoring a neighbor for the beam, is a separate search algorithm.
+By default, the engine ranks the beam by approximate distances, then records exact squared L2 distances for expanded vertices. Use Q-prune to filter neighbors by estimate before scoring them for the beam.
 
 ## Per-node search
 
@@ -65,6 +65,16 @@ The base vectors, graph rows, codes and ground truth must use the same zero-base
 
 A node has the same estimate from every parent. The engine marks it when scored and computes the parent's exact distance in RaBitQ-Library order after scoring the neighbors.
 
+## Q-prune
+
+Use the same driver for all three scorers. Q-prune requires four bits in node mode. The default is `-pruning estimate`. The following policies rank admitted neighbors by full float32 squared distance.
+
+- `-pruning tail -threshold 1.05` keeps estimates below the multiplier times the worst distance in a full beam. The default multiplier is 1.00.
+- `-pruning ratio -threshold 0.75` keeps up to max(1, floor(degree × 0.25)) candidates per expansion. The argument is the fraction to prune, in [0, 1).
+- `-pruning exact` disables the estimate filter.
+
+Keep distinct CSV paths for different policies and cutoffs. The existing ScaleANN CSV schema records the code type and beam.
+
 ## Common options and output
 
 All modes require `-query` (float fvecs) and `-gt` (ivecs with at least k IDs per query). Use `-entry` to override the default entry point, including with ID 0. The default k is 100 and the default beam is 128. Each value in the comma-separated `-beam` list must be at least k. `-threads` overrides the OpenMP thread count.
@@ -72,4 +82,4 @@ All modes require `-query` (float fvecs) and `-gt` (ivecs with at least k IDs pe
 Each beam runs one untimed warm-up for recall and optional result output. Each timed pass repeats the complete query batch until at least one second has elapsed. The driver prints the batch count, elapsed seconds and queries per second for each pass. It reports the median QPS of five passes by default. Set `-trials` to change the pass count. Loading, recall and file output are excluded from timing.
 
 - `-ids <prefix>` writes `<prefix>-<beam>.ids` from the warm-up. Each headerless file contains all query-major uint32 IDs followed by all query-major float32 squared distances, with k entries per query in each array.
-- `-csv <file>` appends one row per beam. Start a new file if the header differs. `Recall` is the percentage of ground-truth top-k hits. `Throughput`, `qps_lo` and `qps_hi` are median, minimum and maximum QPS. `Runtime` is seconds per original batch and `Latency` is milliseconds per query at median QPS. The legacy work counters cover both per-edge modes during warm-up and are zero for per-node search. The last four columns record the mode, bit width, thread count and entry ID.
+- `-csv <file>` appends one row per beam. Start a new file if the header differs. `Recall` is the percentage of ground-truth top-k hits. `Throughput`, `qps_lo` and `qps_hi` are median, minimum and maximum QPS. `Runtime` is seconds per original batch and `Latency` is milliseconds per query at median QPS. The legacy work counters cover both per-edge modes during warm-up and are zero for estimate-based per-node search. The last four columns record the mode, bit width, thread count and entry ID.
