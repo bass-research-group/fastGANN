@@ -288,11 +288,11 @@ void GpuIndex::search(const float* queries, size_t nq, const GpuSearchParams& pa
         std::copy(x.merged.dist.begin(), x.merged.dist.end(), dists);
     }
     if (stats) {
+        *stats = SearchStats{};  // also clears the CPU fields of a reused SearchStats
         stats->merge_seconds = merge_seconds;
         stats->query_copy.assign(count, 0);
         stats->shard_seconds.assign(count, 0);
         stats->result_copy.assign(count, 0);
-        stats->seconds = 0;
         for (size_t s = 0; s < count; ++s) {
             stats->query_copy[s] = elapsed[s * TIMER_COUNT + TIMER_QUERY_TRANSFER];
             stats->shard_seconds[s] = elapsed[s * TIMER_COUNT + TIMER_SEARCH];

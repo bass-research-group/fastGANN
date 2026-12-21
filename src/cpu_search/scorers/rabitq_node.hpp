@@ -1,5 +1,6 @@
 #pragma once
-// The per-node RaBitQ scorer: one code per node (not per edge), from a RabitqNodeIndex, dotted with the query by VNNI.
+// The per-node RaBitQ scorer: one code per node (not per edge), from a RabitqNodeIndex, dotted with the query by
+// AVX-512 VNNI, or by AVX2 on CPUs without it.
 
 #include <immintrin.h>
 
@@ -24,7 +25,7 @@
 namespace cpu_search {
 
 // Squared L2 in a fixed summation order: four accumulators over 64-float blocks, then 16-float steps, then a
-// masked tail.
+// masked tail. With AVX2: the same over 32-float blocks and 8-float steps, then a plain tail.
 inline float euclidean_sqr(const float* a, const float* b, size_t dim) {
 #if !defined(__CUDACC__) && defined(__AVX512F__)
   auto step = [&](__m512 sum, size_t at) {
@@ -47,6 +48,26 @@ inline float euclidean_sqr(const float* a, const float* b, size_t dim) {
     sum = _mm512_fmadd_ps(d, d, sum);
   }
   return _mm512_reduce_add_ps(sum);
+#elif !defined(__CUDACC__) && defined(__AVX2__)
+  auto step = [&](__m256 sum, size_t at) {
+    const __m256 d = _mm256_sub_ps(_mm256_loadu_ps(a + at), _mm256_loadu_ps(b + at));
+    return _mm256_fmadd_ps(d, d, sum);
+  };
+  __m256 s0 = _mm256_setzero_ps(), s1 = s0, s2 = s0, s3 = s0;
+  size_t i = 0;
+  for (; dim - i >= 32; i += 32) {
+    s0 = step(s0, i);
+    s1 = step(s1, i + 8);
+    s2 = step(s2, i + 16);
+    s3 = step(s3, i + 24);
+  }
+  __m256 sum = _mm256_add_ps(_mm256_add_ps(s0, s1), _mm256_add_ps(s2, s3));
+  for (; dim - i >= 8; i += 8) sum = step(sum, i);
+  __m128 half = _mm_add_ps(_mm256_castps256_ps128(sum), _mm256_extractf128_ps(sum, 1));
+  half = _mm_add_ps(half, _mm_movehl_ps(half, half));
+  float total = _mm_cvtss_f32(_mm_add_ss(half, _mm_movehdup_ps(half)));
+  for (; i < dim; ++i) total += (a[i] - b[i]) * (a[i] - b[i]);
+  return total;
 #else
   float sum = 0;
   for (size_t i = 0; i < dim; ++i) sum += (a[i] - b[i]) * (a[i] - b[i]);
@@ -97,23 +118,31 @@ class QueryCode {
   int32_t sum_ = 0;
 };
 
-// Dot product of Bits-bit node codes with the query bytes by VNNI: each 64-byte code line
-// holds 8 / Bits coordinates per byte, matched with as many transposed query planes.
+// Dot product of Bits-bit node codes with the query bytes: each 64-byte code line holds 8 / Bits coordinates per
+// byte, matched with as many transposed query planes. VNNI sums four byte products per 32-bit lane at once. AVX2
+// sums byte pairs into 16 bits, then 16-bit pairs into 32 bits: a code is at most 15 and a query byte at most 64,
+// so no 16-bit sum overflows, and both give the same exact dot product.
 template <unsigned Bits>
-class VnniDot {
+class CodeDot {
  public:
-  VnniDot(const uint8_t* query, size_t lines) : lines_(lines) {
+  CodeDot(const uint8_t* query, size_t lines) : lines_(lines) {
     alignas(64) std::array<uint8_t, 64> transposed;
     for (size_t line = 0; line < lines; ++line) {
       for (size_t slot = 0; slot < kSlots; ++slot) {
         for (size_t byte = 0; byte < transposed.size(); ++byte)
           transposed[byte] = query[(line * 64 + byte) * kSlots + slot];
+#if defined(__AVX512VNNI__) && defined(__AVX512BW__)
         planes_[line * kSlots + slot] = _mm512_load_si512(transposed.data());
+#else
+        const auto* halves = reinterpret_cast<const __m256i*>(transposed.data());
+        for (size_t half = 0; half < 2; ++half) planes_[(line * kSlots + slot) * 2 + half] = _mm256_load_si256(halves + half);
+#endif
       }
     }
   }
 
   uint32_t operator()(const CodeLine* lines) const {
+#if defined(__AVX512VNNI__) && defined(__AVX512BW__)
     // Issue every line load before the arithmetic, so a node's cache misses overlap.
     __m512i code[kMaxLines];
     for (size_t line = 0; line < lines_; ++line) {
@@ -124,12 +153,27 @@ class VnniDot {
     for (size_t line = 0; line < lines_; ++line)
       accum = _mm512_add_epi32(accum, dot_line(code[line], planes_ + line * kSlots, std::make_index_sequence<kSlots>{}));
     return _mm512_reduce_add_epi32(accum);
+#else
+    auto accum = _mm256_setzero_si256();
+    for (size_t line = 0; line < lines_; ++line) {
+      for (size_t half = 0; half < 2; ++half) {
+        const auto code = _mm256_load_si256(reinterpret_cast<const __m256i*>(lines[line].bytes.data() + 32 * half));
+        const __m256i* q = planes_ + line * kSlots * 2 + half;
+        accum = _mm256_add_epi32(accum, dot_half(code, q, std::make_index_sequence<kSlots>{}));
+      }
+    }
+    __m128i sum = _mm_add_epi32(_mm256_castsi256_si128(accum), _mm256_extracti128_si256(accum, 1));
+    sum = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0x4e));
+    sum = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0xb1));
+    return uint32_t(_mm_cvtsi128_si32(sum));
+#endif
   }
 
  private:
   static constexpr size_t kSlots = 8 / Bits;
   static constexpr size_t kMaxLines = Bits * kMaxPaddedDim / 512;
 
+#if defined(__AVX512VNNI__) && defined(__AVX512BW__)
   template <size_t... Slot>
   static __m512i dot_line(__m512i code, const __m512i* q, std::index_sequence<Slot...>) {
     const auto mask = _mm512_set1_epi8((1u << Bits) - 1u);
@@ -140,10 +184,24 @@ class VnniDot {
 
   size_t lines_;
   __m512i planes_[kMaxPaddedDim / 64];
+#else
+  // q holds the line's planes for this half at every second entry
+  template <size_t... Slot>
+  static __m256i dot_half(__m256i code, const __m256i* q, std::index_sequence<Slot...>) {
+    const auto mask = _mm256_set1_epi8((1u << Bits) - 1u);
+    auto pairs = _mm256_setzero_si256();
+    ((pairs = _mm256_add_epi16(pairs, _mm256_maddubs_epi16(_mm256_and_si256(_mm256_srli_epi16(code, Bits * Slot), mask),
+                                                           q[2 * Slot]))), ...);
+    return _mm256_madd_epi16(pairs, _mm256_set1_epi16(1));
+  }
+
+  size_t lines_;
+  __m256i planes_[kMaxPaddedDim / 32];
+#endif
 };
 
 // A node has the same score from every parent. Mark it at scoring time and
-// overlap the parent's vector load with the VNNI dots for its unseen children.
+// overlap the parent's vector load with the code dots for its unseen children.
 template <unsigned Bits>
 struct RabitqNodeScorer {
   static constexpr bool mark_on_score = true;
@@ -164,7 +222,7 @@ struct RabitqNodeScorer {
   struct Prepared {
     const RabitqNodeIndex& codes;
     QueryCode query;
-    VnniDot<Bits> dot;
+    CodeDot<Bits> dot;
 
     Prepared(const RabitqNodeIndex& book, const float* row) : codes(book), query(row, book), dot(query.codes(), book.lines) {}
 

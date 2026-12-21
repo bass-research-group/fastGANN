@@ -216,12 +216,10 @@ inline void appro_dist_impl(
         tx_v     = _mm256_add_ps(tx_v, sqr_y_v);
         fac_dq_v = _mm256_mul_ps(fac_dq_v, width_v);
         fac_dq_v = _mm256_mul_ps(fac_dq_v, res_v);
-        fac_vq_v = _mm256_mul_ps(fac_vq_v, vl_v);
+        fac_vq_v = _mm256_fmadd_ps(fac_vq_v, vl_v, tx_v);
 
-        _mm256_storeu_ps(
-            &appro_dist[i],
-            _mm256_blendv_ps(_mm256_add_ps(_mm256_add_ps(tx_v, fac_dq_v), fac_vq_v), sqr_y_v, zero_residual)
-        );
+        // the AVX-512 path's order, so both give the same estimates
+        _mm256_storeu_ps(&appro_dist[i], _mm256_blendv_ps(_mm256_add_ps(fac_dq_v, fac_vq_v), sqr_y_v, zero_residual));
     }
 
 #else

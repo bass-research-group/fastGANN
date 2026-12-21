@@ -1,6 +1,5 @@
 // The C++ API of include/fastgann/fastgann.hpp for a CpuIndex: the three CPU indexes (index/) behind one load and
-// search, which runs the CPU beam search (cpu_search/) with the matching scorer. Built without the CPU search, the
-// loads throw. Host-only.
+// search, which runs the CPU beam search (cpu_search/) with the matching scorer. Host-only.
 #include "fastgann/fastgann.hpp"
 
 #include <omp.h>
@@ -14,7 +13,6 @@
 #include <string>
 #include <vector>
 
-#ifdef FASTGANN_CPU_SEARCH
 #include "common/host_memory.hpp"
 #include "cpu_search/scorers/pq_edge.hpp"
 #include "cpu_search/scorers/rabitq_edge.hpp"
@@ -22,11 +20,8 @@
 #include "index/entry.hpp"
 #include "io/graph_file.hpp"
 #include "io/vector_file.hpp"
-#endif
 
 namespace fastgann {
-
-#ifdef FASTGANN_CPU_SEARCH
 
 /** @brief One of the three indexes, its shape and start node, and the per-query counters of the last search. */
 struct CpuIndex::Impl {
@@ -190,30 +185,6 @@ void CpuIndex::set_entry(uint32_t node) {
     if (node >= impl_->n) throw std::out_of_range("Entry node " + std::to_string(node) + " is past the last node");
     impl_->entry = node;
 }
-
-#else  // built without the CPU search
-
-struct CpuIndex::Impl {};
-
-namespace {
-[[noreturn]] void no_cpu_search() {
-    throw std::runtime_error("fastGANN was built without the CPU search, which needs a CPU with AVX-512 and VNNI");
-}
-}  // namespace
-
-CpuIndex CpuIndex::load_node(const Vectors&, const std::string&, const std::string&) { no_cpu_search(); }
-CpuIndex CpuIndex::load_edge(const std::string&, Quantizer, size_t, int) { no_cpu_search(); }
-void CpuIndex::search(const float*, size_t, const CpuSearchParams&, uint32_t*, float*, SearchStats*) {
-    no_cpu_search();
-}
-size_t CpuIndex::size() const { return 0; }
-size_t CpuIndex::dim() const { return 0; }
-int CpuIndex::degree() const { return 0; }
-int CpuIndex::bits() const { return 0; }
-uint32_t CpuIndex::entry() const { return 0; }
-void CpuIndex::set_entry(uint32_t) { no_cpu_search(); }
-
-#endif
 
 CpuIndex::CpuIndex(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 CpuIndex::CpuIndex(CpuIndex&&) noexcept = default;

@@ -114,25 +114,22 @@ endif()
 if(NOT FASTGANN_AVX512)
     message(WARNING "No AVX-512 on this CPU: SymphonyQG's graph builder uses its AVX2 paths, so graph builds are slower")
 endif()
-# The CPU search needs AVX-512 with byte/word ops (BW) and VNNI; without them it is left out and the rest builds
+# The CPU search runs fastest with AVX-512 byte/word ops (BW) and VNNI; without them it uses its AVX2 paths
 set(CMAKE_REQUIRED_FLAGS -march=native)
 check_cxx_source_compiles("
 #if !(defined(__AVX512F__) && defined(__AVX512BW__) && defined(__AVX512VNNI__))
 #error no AVX-512 BW and VNNI
 #endif
-int main() { return 0; }" FASTGANN_CPU_SEARCH)
+int main() { return 0; }" FASTGANN_CPU_VNNI)
 unset(CMAKE_REQUIRED_FLAGS)
-if(FASTGANN_CPU_SEARCH)
-    # CpuIndex (api/cpu_index.cpp) is always built; without this definition its loads throw
-    target_compile_definitions(fastgann PRIVATE FASTGANN_CPU_SEARCH)
-    target_sources(fastgann PRIVATE src/index/pq_edge_index.cpp src/cpu_search/scorers/rabitq_edge.cpp
-                                    src/cpu_search/scorers/pq_edge.cpp src/cpu_search/scorers/rabitq_node.cpp)
-    # The per-edge scorers keep the fast-math flags of SymphonyQG's search, on compile only: no fast-math startup code
-    set_source_files_properties(src/cpu_search/scorers/rabitq_edge.cpp src/cpu_search/scorers/pq_edge.cpp
-        PROPERTIES COMPILE_OPTIONS -Ofast)
-else()
-    message(STATUS "No AVX-512 BW and VNNI on this CPU: the CPU search (CpuIndex, cpu_search) is not built")
+if(NOT FASTGANN_CPU_VNNI)
+    message(STATUS "No AVX-512 BW and VNNI on this CPU: the CPU search (CpuIndex, cpu_search) uses slower AVX2 code")
 endif()
+target_sources(fastgann PRIVATE src/index/pq_edge_index.cpp src/cpu_search/scorers/rabitq_edge.cpp
+                                src/cpu_search/scorers/pq_edge.cpp src/cpu_search/scorers/rabitq_node.cpp)
+# The per-edge scorers keep the fast-math flags of SymphonyQG's search, on compile only: no fast-math startup code
+set_source_files_properties(src/cpu_search/scorers/rabitq_edge.cpp src/cpu_search/scorers/pq_edge.cpp
+    PROPERTIES COMPILE_OPTIONS -Ofast)
 find_program(PATCH_EXECUTABLE patch)
 if(NOT PATCH_EXECUTABLE)
     message(FATAL_ERROR "fastGANN needs the 'patch' program to patch SymphonyQG's headers; install it")
@@ -253,11 +250,9 @@ add_executable(build_graph tools/build_graph.cpp)
 target_link_libraries(build_graph PRIVATE fastgann)
 add_executable(convert_graph tools/convert_graph.cpp)
 target_link_libraries(convert_graph PRIVATE fastgann)
-if(FASTGANN_CPU_SEARCH)
-    add_executable(cpu_search tools/cpu_search.cpp)
-    target_link_libraries(cpu_search PRIVATE fastgann)
-    target_include_directories(cpu_search PRIVATE ${FASTGANN_INTERNAL_INCLUDES})
-endif()
+add_executable(cpu_search tools/cpu_search.cpp)
+target_link_libraries(cpu_search PRIVATE fastgann)
+target_include_directories(cpu_search PRIVATE ${FASTGANN_INTERNAL_INCLUDES})
 
 if(PROJECT_IS_TOP_LEVEL)
     add_subdirectory(examples/cpp)

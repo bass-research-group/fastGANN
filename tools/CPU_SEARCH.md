@@ -14,7 +14,7 @@ A per-node code is the same from every parent, so `rabitq_node` scores each node
 
 ## Setup
 
-The CPU search needs AVX-512 with VNNI: an Intel Xeon from Cascade Lake on, or an AMD CPU from Zen 4 on. When you configure fastGANN on such a CPU, `CpuIndex` and `cpu_search` are built with the rest. On other CPUs, CMake prints that it skips the CPU search, `cpu_search` is not built, and `CpuIndex`'s loads throw an error. Everything else builds.
+The CPU search is built with the rest of fastGANN. It runs fastest with AVX-512 and VNNI: an Intel Xeon from Cascade Lake on, or an AMD CPU from Zen 4 on. On other CPUs, CMake prints that the CPU search uses slower AVX2 code, and it gives the same recall.
 
 fastGANN compiles for the CPU it is built on, so build on the machine that runs the search. To build only this tool:
 

@@ -300,8 +300,8 @@ private:
 /**
  * @brief A graph index searched on the CPU, with one code per node or one per edge, for L2 distance.
  *
- * Create it with load_node or load_edge. The CPU search needs AVX-512 with VNNI; fastGANN built on other CPUs has
- * none, and both loads throw. A CpuIndex is movable, not copyable.
+ * Create it with load_node or load_edge. The search is fastest with AVX-512 and VNNI; built on other CPUs, it uses
+ * slower AVX2 code. A CpuIndex is movable, not copyable.
  */
 class CpuIndex {
 public:
@@ -315,8 +315,7 @@ public:
      * @param graph fixed-degree graph file, as in Shard::graph
      * @param codebook a codebook from build_codebook: RaBitQ, L2, 1, 2 or 4 bits. Each vector's code must fill whole
      * 64-byte lines: 4 bits need more than 64 dimensions, 2 bits more than 128, 1 bit more than 256; at most 4096.
-     * @throws std::invalid_argument when the files do not match or are not supported, std::runtime_error on a file
-     * error or when fastGANN was built without the CPU search
+     * @throws std::invalid_argument when the files do not match or are not supported, std::runtime_error on a file error
      */
     static CpuIndex load_node(const Vectors& vectors, const std::string& graph, const std::string& codebook);
     /**
@@ -329,7 +328,7 @@ public:
      * @param dim the dimension of its vectors
      * @param degree the degree of the graph it was built from, a multiple of 32
      * @throws std::invalid_argument on an unsupported quantizer, dimension or degree, std::runtime_error when the file
-     * does not match them, on a file error or when fastGANN was built without the CPU search
+     * does not match them or on a file error
      */
     static CpuIndex load_edge(const std::string& path, Quantizer quantizer, size_t dim, int degree = 32);
 

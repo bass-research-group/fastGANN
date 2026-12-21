@@ -127,7 +127,7 @@ Use the CPU search command to search on CPU cores instead of the GPU.
 python3 python/search.py cpu  # Python
 ```
 
-The CPU example loads the same graph and codebook into a `CpuIndex` and searches with all CPU threads. It needs a CPU with AVX-512 and VNNI, and an L2 RaBitQ codebook with 1, 2 or 4 bits, such as the default. See the [CPU search guide](../tools/CPU_SEARCH.md) for per-edge codes and pruning.
+The CPU example loads the same graph and codebook into a `CpuIndex` and searches with all CPU threads. It runs fastest on a CPU with AVX-512 and VNNI, and needs an L2 RaBitQ codebook with 1, 2 or 4 bits, such as the default. See the [CPU search guide](../tools/CPU_SEARCH.md) for per-edge codes and pruning.
 
 The program prints the files it loads, the actual placement (GPU only) and one line per beam, such as `beam  100  recall 95.24%  1059672 QPS`. Each run writes `sift/sift.csv` with the columns `k,beam,recall,qps`.
 

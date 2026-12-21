@@ -77,7 +77,8 @@ class new_pqueue_t {
     next_idx = slot < next_idx ? slot : next_idx;
   }
 
-  // Narrow the range with three pivots per step, then compare the last eight entries at once.
+  // Narrow the range with three pivots per step, then compare the last eight entries at once (one by one without
+  // AVX-512).
   [[gnu::always_inline]] size_t lower_bound(float score) const {
     size_t lo = 0;
     size_t length = queue_size;
@@ -89,20 +90,28 @@ class new_pqueue_t {
       lo += group * step;
       length = step + (length % 4) * unsigned(group == 3);
     }
+#ifdef __AVX512F__
     const auto valid = static_cast<__mmask8>((1u << length) - 1);
     const auto block = _mm512_maskz_loadu_epi64(valid, entries.data() + lo);
     const auto matches = _mm512_mask_cmp_ps_mask(0xaaaa, _mm512_castsi512_ps(block),
                                                  _mm512_set1_ps(score), _CMP_LT_OQ);
     const auto lanes = static_cast<__mmask8>(_pext_u32(matches, 0xaaaa));
     return lo + std::popcount(static_cast<unsigned>(lanes & valid));
+#else
+    size_t below = 0;
+    for (size_t i = lo; i < lo + length; ++i) below += entries[i].distance < score;
+    return lo + below;
+#endif
   }
 
   size_t first_unchecked(size_t start) const {
+#ifdef __AVX512F__
     for (; start + 8 <= queue_size; start += 8) {
       const auto block = _mm512_loadu_si512(entries.data() + start);
       const auto passed = _mm512_test_epi64_mask(block, _mm512_set1_epi64(kCheckedMask));
       if (passed != 0xff) return start + std::countr_zero(static_cast<unsigned>(passed) ^ 0xffu);
     }
+#endif
     while (start < queue_size && (entries[start].id & kCheckedMask) != 0) ++start;
     return start;
   }

@@ -236,8 +236,10 @@ int main(int argc, char** argv) {
         if (n_query == 0 || n_query != groundtruth.count || dim_gt < o.k)
             throw runtime_error("Queries, ground truth or k do not match");
 
+        fastgann::Vectors base{.path = o.base};
+        base.type = o.base.ends_with(".bvecs") ? fastgann::DataType::Uint8 : fastgann::DataType::Float32;
         CpuIndex index = o.mode == "rabitq_node"
-            ? CpuIndex::load_node(fastgann::Vectors{.path = o.base}, o.graph, o.codebook)
+            ? CpuIndex::load_node(base, o.graph, o.codebook)
             : CpuIndex::load_edge(o.index, o.mode == "pq_edge" ? fastgann::Quantizer::PQ : fastgann::Quantizer::RaBitQ,
                                   dim_query, o.degree);
         if (index.dim() != dim_query) throw runtime_error("Base and query dimensions do not match");

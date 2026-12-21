@@ -64,12 +64,12 @@ struct SearchInput {
 }
 
 // Q-prune ranks every admitted candidate by exact squared L2. A rejected
-// neighbor remains eligible from a different parent.
+// neighbor remains eligible from a different parent. A padded slot repeats the
+// slot before it, so it is skipped, and ratio pruning keeps its part of the
+// row's other slots.
 template <typename Scorer, typename Index>
 void beam_qprune(const Index& index, const SearchInput& in, vidType* ids, float* distances, SearchResult* counts) {
   const auto policy = in.pruning;
-  const size_t keep = policy == Pruning::ratio
-      ? std::max(size_t{1}, size_t(float(in.degree) * (1.0f - in.threshold))) : in.degree;
 
 #pragma omp parallel
   {
@@ -116,11 +116,13 @@ void beam_qprune(const Index& index, const SearchInput& in, vidType* ids, float*
             prepared->scan_all_neighbors(parent, parent_dist, neighbors, in.degree, active.data(), estimates.data());
           }
 
-          size_t count = 0;
+          size_t count = 0, slots = 0;
           const bool tail = policy == Pruning::tail && frontier.is_full();
           const float limit = tail ? in.threshold * frontier.get_tail_dist() : FLT_MAX;
           for (size_t j = 0; j < in.degree; ++j) {
             const auto id = neighbors[j];
+            if (j > 0 && id == neighbors[j - 1]) continue;
+            ++slots;
             float estimate = 0;
             if constexpr (filtered) {
               if constexpr (Scorer::mark_on_score) {
@@ -137,6 +139,7 @@ void beam_qprune(const Index& index, const SearchInput& in, vidType* ids, float*
             pending[count++] = Candidate(id, estimate);
           }
           if (policy == Pruning::ratio) {
+            const size_t keep = std::max(size_t{1}, size_t(float(slots) * (1.0f - in.threshold)));
             if (count > keep) {
               std::nth_element(pending.begin(), pending.begin() + keep, pending.begin() + count,
                   [](const Candidate& a, const Candidate& b) {
@@ -248,9 +251,10 @@ void beam_cpu_search(const Index& index, const SearchInput& in, vidType* all_res
         }
         qf.scan_all_neighbors(cur_node, exact_dist, neighbors, in.degree, admissible.data(), appro_dist.data());
 
-        // Test sixteen scores at once. Visit surviving lanes in neighbor order
+        // Test sixteen scores at once (one by one without AVX-512). Visit surviving lanes in neighbor order
         // and recheck the cutoff because each insertion can tighten it.
         if constexpr (!Scorer::mark_on_score) {
+#ifdef __AVX512F__
           for (size_t offset = 0; offset < in.degree; offset += 16) {
             const size_t left = std::min(size_t{16}, in.degree - offset);
             const auto live = static_cast<__mmask16>((1u << left) - 1);
@@ -264,6 +268,12 @@ void beam_cpu_search(const Index& index, const SearchInput& in, vidType* all_res
                 frontier.push(neighbors[j], appro_dist[j]);
             }
           }
+#else
+          for (size_t j = 0; j < in.degree; ++j) {
+            if (!frontier.beyond_cutoff(appro_dist[j]) && !visited.contains(neighbors[j]))
+              frontier.push(neighbors[j], appro_dist[j]);
+          }
+#endif
         } else {
           // A tied eviction can make a later copy eligible again.
           for (size_t j = 0; j < in.degree; ++j) {

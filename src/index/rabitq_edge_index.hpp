@@ -172,7 +172,7 @@ public:
         }
     #else
         for (size_t i = 0; i < degree_; ++i)
-            result_float[i] = static_cast<float>((static_cast<uint32_t>(result_raw[i]) << 1) - qf.sum_q);
+            result_float[i] = static_cast<float>(static_cast<int32_t>(result_raw[i] << 1) - qf.sum_q);
     #endif
 
         // Step 3: compute final approximate distances
