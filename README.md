@@ -80,6 +80,13 @@ python3 python/build.py
 python3 python/search.py
 ```
 
+To search on the CPU instead, add `cpu` to either search command. It uses the same graph and codebook, and needs a CPU with AVX-512 and VNNI. See the [CPU search guide](tools/CPU_SEARCH.md).
+
+```bash
+../build/examples/search cpu   # C++
+python3 python/search.py cpu   # Python
+```
+
 Optionally, plot recall against QPS and save the curve to `sift/sift.png`.
 
 ```bash
@@ -95,6 +102,7 @@ python3 plot.py
 | Cache rank | Orders the nodes an out-of-core GPU cache holds first; out-of-core only | `build_cache_rank(vectors, graph, path, params)` | `.hubrank` |
 | Edge index | Codes every edge of a graph for the CPU search; CPU search only ([guide](tools/CPU_SEARCH.md)) | `build_edge_index(vectors, graph, path, params)` | `.index` |
 | Load | Places each shard on its GPU, in memory or out-of-core | `GpuIndex::load(shards, params)` | `GpuIndex` |
+| Load on the CPU | Loads per-node or per-edge codes for the CPU search, which needs AVX-512 with VNNI ([guide](tools/CPU_SEARCH.md)) | `CpuIndex::load_node(vectors, graph, codebook)`, `CpuIndex::load_edge(path, quantizer, dim, degree)` | `CpuIndex` |
 | Search | Searches a batch of queries for the `k` nearest neighbors per query | `index.search(queries, nq, params, ids, dists)` | IDs and distances |
 | Evaluate | Reads the queries and ground truth, and computes Recall@k | `read_vectors`, `read_groundtruth`, `recall` | Recall@k in percent |
 
@@ -163,6 +171,8 @@ The C++ and Python APIs use the same parameter defaults.
 | `beam` | 64 | beam size; a wider beam raises recall and search time |
 | `warmup` | 0 | timing only: untimed launches before the timed ones |
 | `repeat` | 1 | timing only: timed launches; the reported time is their median |
+
+`CpuSearchParams` (`CpuIndex::search`) has `k`, `beam`, `warmup` and `repeat` as above, and `pruning`, `threshold` and `threads`; see the [CPU search guide](tools/CPU_SEARCH.md).
 
 ## 📦 Use fastGANN in your own project
 

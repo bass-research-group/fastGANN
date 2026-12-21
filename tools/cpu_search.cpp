@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <chrono>
 #include <cstdint>
 #include <fstream>
@@ -14,27 +15,22 @@
 #include <string>
 #include <vector>
 
-#include "cpu_search/scorers/pq_edge.hpp"
-#include "cpu_search/scorers/rabitq_edge.hpp"
-#include "cpu_search/scorers/rabitq_node.hpp"
 #include "fastgann/fastgann.hpp"
-#include "index/entry.hpp"
 #include "io/data_io.hpp"
-#include "io/graph_file.hpp"
 #include "io/results.hpp"
-#include "io/vector_file.hpp"
 
 using namespace std;
-using namespace cpu_search;
+using fastgann::CpuIndex;
+using fastgann::Pruning;
 
 namespace {
 
 struct Options {
     string mode, index, base, graph, codebook, query, gt, csv, ids;
-    optional<vidType> entry;
+    optional<uint32_t> entry;
     int k = 100, degree = 32, trials = 5;
     vector<int> beams{128};
-    Pruning pruning = Pruning::estimate;
+    Pruning pruning = Pruning::Estimate;
     float threshold = 1.0f;
     bool threshold_set = false;
 };
@@ -68,10 +64,10 @@ Options parse(int argc, char** argv) {
         else if (arg == "-k") o.k = number(arg, value);
         else if (arg == "-trials") o.trials = number(arg, value);
         else if (arg == "-pruning") {
-            if (value == "tail") o.pruning = Pruning::tail;
-            else if (value == "ratio") o.pruning = Pruning::ratio;
-            else if (value == "exact") o.pruning = Pruning::exact;
-            else if (value == "estimate") o.pruning = Pruning::estimate;
+            if (value == "tail") o.pruning = Pruning::Tail;
+            else if (value == "ratio") o.pruning = Pruning::Ratio;
+            else if (value == "exact") o.pruning = Pruning::Exact;
+            else if (value == "estimate") o.pruning = Pruning::Estimate;
             else throw invalid_argument("Unknown pruning policy");
         } else if (arg == "-threshold") {
             size_t end = 0;
@@ -102,10 +98,10 @@ Options parse(int argc, char** argv) {
     } else throw invalid_argument("Specify -codes rabitq_edge, pq_edge or rabitq_node");
     if (o.query.empty() || o.gt.empty()) throw invalid_argument("Missing -query or -gt");
     if (*min_element(o.beams.begin(), o.beams.end()) < o.k) throw invalid_argument("Every beam must be at least k");
-    if (o.pruning == Pruning::ratio && (!o.threshold_set || o.threshold < 0 || o.threshold >= 1))
+    if (o.pruning == Pruning::Ratio && (!o.threshold_set || o.threshold < 0 || o.threshold >= 1))
         throw invalid_argument("Ratio pruning needs -threshold in [0,1)");
-    if (o.pruning == Pruning::tail && o.threshold <= 0) throw invalid_argument("Beam-tail multiplier must be positive");
-    if (o.threshold_set && o.pruning != Pruning::tail && o.pruning != Pruning::ratio)
+    if (o.pruning == Pruning::Tail && o.threshold <= 0) throw invalid_argument("Beam-tail multiplier must be positive");
+    if (o.threshold_set && o.pruning != Pruning::Tail && o.pruning != Pruning::Ratio)
         throw invalid_argument("-threshold requires -pruning tail or ratio");
     return o;
 }
@@ -116,9 +112,9 @@ struct BeamStats : RunStats {
     int64_t total_dc = 0, total_ds = 0, total_extra_dc = 0, total_full_dc = 0, total_iter = 0;
 };
 
-void write_ids(const string& prefix, int beam, const vector<vidType>& ids, const vector<float>& distances) {
+void write_ids(const string& prefix, int beam, const vector<uint32_t>& ids, const vector<float>& distances) {
     ofstream out(prefix + "-" + to_string(beam) + ".ids", ios::binary);
-    out.write(reinterpret_cast<const char*>(ids.data()), ids.size() * sizeof(vidType));
+    out.write(reinterpret_cast<const char*>(ids.data()), ids.size() * sizeof(uint32_t));
     out.write(reinterpret_cast<const char*>(distances.data()), distances.size() * sizeof(float));
     out.close();
     if (!out) throw runtime_error("Cannot write result IDs");
@@ -140,9 +136,9 @@ ofstream open_csv(const string& path) {
 
 // threshold is left empty for the policies that take none
 void append_stats_to_csv(ofstream& out, size_t k, int beam, const BeamStats& stats, const Options& o,
-                         unsigned bits, int threads, vidType entry_point) {
+                         int bits, int threads, uint32_t entry_point) {
     static constexpr const char* policies[] = {"estimate", "tail", "ratio", "exact"};
-    const bool thresholded = o.pruning == Pruning::tail || o.pruning == Pruning::ratio;
+    const bool thresholded = o.pruning == Pruning::Tail || o.pruning == Pruning::Ratio;
     out << k << ',' << beam << ',' << stats.runtime << ',' << stats.latency << ','
         << stats.throughput << ',' << stats.recall << ',' << stats.total_dc << ',' << stats.total_ds << ','
         << stats.total_extra_dc << ',' << stats.total_full_dc << ',' << stats.total_iter << ','
@@ -155,8 +151,7 @@ void append_stats_to_csv(ofstream& out, size_t k, int beam, const BeamStats& sta
 
 // Run every beam: an untimed warm-up for recall, IDs and work counters, then timed passes of
 // at least one second each. Output storage is reused across beams and passes.
-template <typename Index, typename Search>
-void run_ann_experiment(const Options& o, SearchInput in, const Index& index, Search search, unsigned bits,
+void run_ann_experiment(const Options& o, CpuIndex& index, const float* queries, size_t n_query,
                         const int* groundtruth, int dim_gt) {
     using Clock = chrono::steady_clock;
     int actual_threads = 1;
@@ -165,29 +160,30 @@ void run_ann_experiment(const Options& o, SearchInput in, const Index& index, Se
 #pragma omp single
         actual_threads = omp_get_num_threads();
     }
-    cout << "codes=" << o.mode << " bits=" << bits << " nodes=" << in.n << " dim=" << in.dim
-         << " degree=" << in.degree << " entry_point=" << in.entry_point << " threads=" << actual_threads << '\n';
-    in.pruning = o.pruning;
-    in.threshold = o.threshold;
-    const bool track = o.mode != "rabitq_node" || in.pruning != Pruning::estimate;
-    vector<vidType> all_results(in.n_query * in.K);
+    cout << "codes=" << o.mode << " bits=" << index.bits() << " nodes=" << index.size() << " dim=" << index.dim()
+         << " degree=" << index.degree() << " entry_point=" << index.entry() << " threads=" << actual_threads << '\n';
+    fastgann::CpuSearchParams params;
+    params.k = o.k;
+    params.pruning = o.pruning;
+    params.threshold = o.threshold;
+    vector<uint32_t> all_results(n_query * size_t(o.k));
     vector<float> distances(all_results.size());
-    vector<SearchResult> counts(track ? in.n_query : 0);
     ofstream csv;
     if (!o.csv.empty()) csv = open_csv(o.csv);
 
     for (int beam : o.beams) {
-        in.beam_size = beam;
-        const auto run = [&] { search(index, in, all_results.data(), distances.data(), counts.data()); };
+        params.beam = beam;
+        const auto run = [&] { index.search(queries, n_query, params, all_results.data(), distances.data()); };
         BeamStats stats;
-        run();
-        stats.recall = compute_recall_dedup(all_results.data(), groundtruth, in.n_query, int(in.K), dim_gt) * 100.0;
+        fastgann::SearchStats counts;
+        index.search(queries, n_query, params, all_results.data(), distances.data(), &counts);
+        stats.recall = compute_recall_dedup(all_results.data(), groundtruth, n_query, o.k, dim_gt) * 100.0;
         if (!o.ids.empty()) write_ids(o.ids, beam, all_results, distances);
-        for (const auto& result : counts) {
-            stats.total_dc += result.dist_cmps;
-            stats.total_ds += result.dist_est;
-            stats.total_extra_dc += result.extra_dist_cmps;
-            stats.total_iter += result.iters;
+        for (size_t q = 0; q < counts.iters.size(); ++q) {
+            stats.total_dc += counts.exact[q];
+            stats.total_ds += counts.estimates[q];
+            stats.total_extra_dc += counts.exact_fill[q];
+            stats.total_iter += counts.iters[q];
         }
         stats.total_full_dc = stats.total_dc + stats.total_extra_dc;
 
@@ -201,7 +197,7 @@ void run_ann_experiment(const Options& o, SearchInput in, const Index& index, Se
                 ++batches;
                 elapsed = chrono::duration<double>(Clock::now() - start).count();
             } while (elapsed < 1.0);
-            rates.push_back(double(batches) * in.n_query / elapsed);
+            rates.push_back(double(batches) * n_query / elapsed);
             cout << "beam=" << beam << " pass=" << trial + 1 << " batches=" << batches << " seconds="
                  << fixed << setprecision(6) << elapsed << " qps=" << rates.back() << '\n';
         }
@@ -209,11 +205,11 @@ void run_ann_experiment(const Options& o, SearchInput in, const Index& index, Se
         stats.throughput = (rates[(rates.size() - 1) / 2] + rates[rates.size() / 2]) * 0.5;
         stats.qps_lo = rates.front();
         stats.qps_hi = rates.back();
-        stats.runtime = in.n_query / stats.throughput;
+        stats.runtime = n_query / stats.throughput;
         stats.latency = 1000.0 / stats.throughput;
         cout << "beam: " << beam << ", median throughput: " << stats.throughput << " queries/sec, qps_lo: "
-             << stats.qps_lo << ", qps_hi: " << stats.qps_hi << ", recall@" << in.K << ": " << stats.recall << endl;
-        if (csv.is_open()) append_stats_to_csv(csv, in.K, beam, stats, o, bits, actual_threads, in.entry_point);
+             << stats.qps_lo << ", qps_hi: " << stats.qps_hi << ", recall@" << o.k << ": " << stats.recall << endl;
+        if (csv.is_open()) append_stats_to_csv(csv, o.k, beam, stats, o, index.bits(), actual_threads, index.entry());
     }
 }
 
@@ -240,48 +236,13 @@ int main(int argc, char** argv) {
         if (n_query == 0 || n_query != groundtruth.count || dim_gt < o.k)
             throw runtime_error("Queries, ground truth or k do not match");
 
-        if (o.mode == "rabitq_edge") {
-            const RabitqEdgeIndex graph(dim_query, o.degree, o.index);
-            const size_t stride = graph.get_stride();
-            const SearchInput in{graph.get_row(0), graph.get_num_nodes(), dim_query, graph.get_neighbors(0), size_t(o.degree),
-                                 query_vectors, n_query, o.entry.value_or(graph.get_entry_point()), size_t(o.k), 0, stride, stride};
-            run_ann_experiment(o, in, graph, search_rabitq_edge, 1, gt, dim_gt);
-        } else if (o.mode == "pq_edge") {
-            const PQEdgeIndex graph(o.index, dim_query, o.degree);
-            const SearchInput in{graph.get_row(0), graph.n, dim_query, graph.get_neighbors(0), graph.degree, query_vectors, n_query,
-                                 o.entry.value_or(graph.entry), size_t(o.k), 0, graph.stride, graph.stride};
-            run_ann_experiment(o, in, graph, search_pq_edge, 4, gt, dim_gt);
-        } else {
-            fastgann::Vectors vectors;
-            vectors.path = o.base;
-            const BaseRows rows(vectors);
-            const size_t n = rows.count();
-            const GraphFile graph(o.graph);
-            if (n != graph.nodes() || dim_query != rows.dim()) throw runtime_error("Base, graph and query dimensions do not match");
-            HugeVector<float> base(n * dim_query);
-#pragma omp parallel for schedule(static)
-            for (size_t i = 0; i < n; ++i) rows.read(i, base.data() + i * dim_query);
-            const size_t degree = graph.degree();
-            HugeVector<vidType> edges(graph.adjacency(), graph.adjacency() + n * degree);
-            // A padded slot (0xFFFFFFFF) repeats the row's previous neighbor, or the node itself, already visited
-            bool bad_id = false;
-#pragma omp parallel for schedule(static) reduction(|| : bad_id)
-            for (size_t u = 0; u < n; ++u) {
-                vidType* row = edges.data() + u * degree;
-                vidType last = vidType(u);
-                for (size_t j = 0; j < degree; ++j) {
-                    if (row[j] == UINT32_MAX) row[j] = last;
-                    else if (row[j] >= n) bad_id = true;
-                    else last = row[j];
-                }
-            }
-            if (bad_id) throw runtime_error("Invalid neighbor ID in graph");
-            RabitqNodeIndex codes;
-            codes.load(o.codebook.c_str(), n, dim_query);
-            const vidType entry_point = o.entry ? *o.entry : compute_entry_point(rows);
-            const SearchInput in{base.data(), n, dim_query, edges.data(), degree, query_vectors, n_query, entry_point, size_t(o.k), 0};
-            run_ann_experiment(o, in, codes, search_rabitq_node, codes.bits, gt, dim_gt);
-        }
+        CpuIndex index = o.mode == "rabitq_node"
+            ? CpuIndex::load_node(fastgann::Vectors{.path = o.base}, o.graph, o.codebook)
+            : CpuIndex::load_edge(o.index, o.mode == "pq_edge" ? fastgann::Quantizer::PQ : fastgann::Quantizer::RaBitQ,
+                                  dim_query, o.degree);
+        if (index.dim() != dim_query) throw runtime_error("Base and query dimensions do not match");
+        if (o.entry) index.set_entry(*o.entry);
+        run_ann_experiment(o, index, query_vectors, n_query, gt, dim_gt);
     } catch (const exception& e) {
         cerr << "Error: " << e.what() << '\n';
         return 1;

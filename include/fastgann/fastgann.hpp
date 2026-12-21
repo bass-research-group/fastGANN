@@ -1,5 +1,6 @@
 #pragma once
-// The fastGANN C++ API, the one include for users: load a quantized graph index on one or more GPUs and search it.
+// The fastGANN C++ API, the one include for users: load a quantized graph index on one or more GPUs, or on the CPU,
+// and search it.
 // Host-only, no CUDA headers.
 
 #include <cstddef>
@@ -63,7 +64,7 @@ inline constexpr double MAX_CACHE = std::numeric_limits<double>::infinity();
 struct Vectors {
     /** @brief A .fvecs (Float32) or .bvecs (Uint8) file: each row an int32 dimension, then dim values. */
     std::string path;
-    /** @brief n x dim row-major vectors of the given type; read during GpuIndex::load only. */
+    /** @brief n x dim row-major vectors of the given type; read during a load or build only. */
     const void* data = nullptr;
     size_t n = 0, dim = 0;                // with data; read from the file with path
     /** @brief Element type of the file or the data; every shard of an index uses the same type. */
@@ -191,14 +192,42 @@ struct GpuSearchParams {
     int repeat = 1;                       // timing only: timed launches; the search time is their median
 };
 
-/** @brief What one search measured. Times in seconds. */
+/** @brief Which neighbors CpuIndex::search gives an exact distance, chosen by their code estimates. */
+enum class Pruning {
+    /** None: the beam is ranked by estimates, and only expanded nodes get an exact distance. */
+    Estimate,
+    /** Those whose estimate is below threshold times the beam's worst distance; all of them until the beam is full. */
+    Tail,
+    /** The best part of each node's neighbors by estimate, dropping the part threshold. */
+    Ratio,
+    /** All of them; the codes are not used. */
+    Exact
+};
+
+/** @brief Parameters of one CpuIndex::search. */
+struct CpuSearchParams {
+    /** @brief Results per query, 1 <= k <= beam. */
+    int k = 10;
+    /** @brief Beam size of the graph search; a wider beam raises recall and search time. */
+    int beam = 64;
+    Pruning pruning = Pruning::Estimate;
+    float threshold = 1.0f;               // Tail: the multiplier, above 0; Ratio: the part dropped, 0 to below 1
+    int threads = 0;                      // CPU threads, 0 for all
+    int warmup = 0;                       // timing only: untimed runs before the timed ones
+    int repeat = 1;                       // timing only: timed runs; the search time is their median
+};
+
+/** @brief What one search of a GpuIndex or a CpuIndex measured; a field the other one does not measure stays empty. */
 struct SearchStats {
-    double seconds = 0;                   // the slowest shard's search, transfers excluded
-    double merge_seconds = 0;             // the shard merge, 0 with one shard
-    std::vector<double> query_copy;       // per shard
-    std::vector<double> shard_seconds;    // per shard
-    std::vector<double> result_copy;      // per shard
-    std::vector<uint32_t> iters;          // per query, the most iterations over its shards
+    double seconds = 0;                   // the search; GPU: the slowest shard's, transfers excluded
+    double merge_seconds = 0;             // GPU: the shard merge, 0 with one shard
+    std::vector<double> query_copy;       // GPU: per shard
+    std::vector<double> shard_seconds;    // GPU: per shard
+    std::vector<double> result_copy;      // GPU: per shard
+    std::vector<uint32_t> iters;          // per query; GPU: the most iterations over its shards; CPU: nodes expanded
+    std::vector<uint32_t> exact;          // CPU, per query: exact distances
+    std::vector<uint32_t> exact_fill;     // CPU, per query: exact distances that fill a result short of k
+    std::vector<uint32_t> estimates;      // CPU, per query: code estimates
 };
 
 /**
@@ -265,6 +294,76 @@ public:
 private:
     struct Impl;
     explicit GpuIndex(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+
+/**
+ * @brief A graph index searched on the CPU, with one code per node or one per edge, for L2 distance.
+ *
+ * Create it with load_node or load_edge. The CPU search needs AVX-512 with VNNI; fastGANN built on other CPUs has
+ * none, and both loads throw. A CpuIndex is movable, not copyable.
+ */
+class CpuIndex {
+public:
+    /**
+     * @brief Load per-node RaBitQ codes: the base vectors, a graph and a codebook, the files of a GpuIndex shard.
+     *
+     * The base vectors and the graph are read into memory. A graph slot of 0xFFFFFFFF is skipped. The search starts
+     * from the base vector nearest the mean of all vectors, as on the GPU.
+     *
+     * @param vectors the base vectors, in the graph's id order; at most 2^31 of them
+     * @param graph fixed-degree graph file, as in Shard::graph
+     * @param codebook a codebook from build_codebook: RaBitQ, L2, 1, 2 or 4 bits. Each vector's code must fill whole
+     * 64-byte lines: 4 bits need more than 64 dimensions, 2 bits more than 128, 1 bit more than 256; at most 4096.
+     * @throws std::invalid_argument when the files do not match or are not supported, std::runtime_error on a file
+     * error or when fastGANN was built without the CPU search
+     */
+    static CpuIndex load_node(const Vectors& vectors, const std::string& graph, const std::string& codebook);
+    /**
+     * @brief Load a per-edge index from build_edge_index, or an index saved by SymphonyQG with 1-bit codes.
+     *
+     * The whole file is read into memory. The search starts from the node the index stores.
+     *
+     * @param path the index file
+     * @param quantizer RaBitQ or PQ, as it was built
+     * @param dim the dimension of its vectors
+     * @param degree the degree of the graph it was built from, a multiple of 32
+     * @throws std::invalid_argument on an unsupported quantizer, dimension or degree, std::runtime_error when the file
+     * does not match them, on a file error or when fastGANN was built without the CPU search
+     */
+    static CpuIndex load_edge(const std::string& path, Quantizer quantizer, size_t dim, int degree = 32);
+
+    /**
+     * @brief Search nq queries for the k nearest base vectors by L2 distance.
+     *
+     * Each query's results come nearest first, with squared distances. One search at a time per CpuIndex.
+     *
+     * @param queries nq x dim floats
+     * @param nq number of queries, below 2^31
+     * @param ids nq x k result ids
+     * @param dists nq x k squared distances
+     * @param stats receives the time and, per query, the work counters, unless null. Per-node codes under
+     * Pruning::Estimate keep no counters.
+     * @throws std::invalid_argument when k < 1, beam < k, k > size(), nq is too large, or a parameter is out of range
+     */
+    void search(const float* queries, size_t nq, const CpuSearchParams& params, uint32_t* ids, float* dists,
+                SearchStats* stats = nullptr);
+
+    size_t size() const;
+    size_t dim() const;
+    int degree() const;
+    int bits() const;                     // bits per code: 1, 2 or 4 per node; 1 for per-edge RaBitQ, 4 for PQ
+    uint32_t entry() const;               // the start node of every search
+    /** @brief Start every search from this node; throws std::out_of_range past the last node. */
+    void set_entry(uint32_t node);
+
+    CpuIndex(CpuIndex&&) noexcept;
+    CpuIndex& operator=(CpuIndex&&) noexcept;
+    ~CpuIndex();
+
+private:
+    struct Impl;
+    explicit CpuIndex(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
 };
 

@@ -91,6 +91,42 @@ struct PythonGpuIndex {
     std::mutex search_mutex;
 };
 
+struct PythonCpuIndex {
+    explicit PythonCpuIndex(fg::CpuIndex index) : value(std::move(index)) {}
+
+    fg::CpuIndex value;
+    std::mutex search_mutex;
+};
+
+/** @brief Run one search of a GpuIndex or a CpuIndex on a NumPy query matrix; returns (ids, dists, stats). */
+template <typename Index, typename Params>
+py::tuple search_rows(Index& index, py::handle input, const Params& params) {
+    const auto queries = matrix<float>(input, "queries", "float32");
+    if (static_cast<size_t>(queries.shape(1)) != index.value.dim()) {
+        throw std::invalid_argument("queries must have " + std::to_string(index.value.dim()) + " columns");
+    }
+    const auto nq = queries.shape(0);
+    if (nq > std::numeric_limits<int32_t>::max()) {
+        throw std::invalid_argument("Too many queries for one search");
+    }
+    if (params.k < 1 || params.beam < params.k) {
+        throw std::invalid_argument("Search needs 1 <= k <= beam");
+    }
+    const auto k = static_cast<py::ssize_t>(params.k);
+    py::array_t<uint32_t> ids({nq, k});
+    py::array_t<float> dists({nq, k});
+    const auto* query_data = static_cast<const float*>(queries.data());
+    auto* id_data = ids.mutable_data();
+    auto* dist_data = dists.mutable_data();
+    fg::SearchStats stats;
+    {
+        py::gil_scoped_release release;
+        std::lock_guard lock(index.search_mutex);
+        index.value.search(query_data, static_cast<size_t>(nq), params, id_data, dist_data, &stats);
+    }
+    return py::make_tuple(std::move(ids), std::move(dists), std::move(stats));
+}
+
 template <typename T>
 py::array_t<T> rows_array(fg::Rows<T> rows) {
     auto storage = std::make_unique<fg::Rows<T>>(std::move(rows));
@@ -140,6 +176,11 @@ PYBIND11_MODULE(_fastgann, m) {
     py::enum_<fg::CacheRankMethod>(m, "CacheRankMethod")
         .value("HopDegreePath", fg::CacheRankMethod::HopDegreePath)
         .value("InDegree", fg::CacheRankMethod::InDegree);
+    py::enum_<fg::Pruning>(m, "Pruning")
+        .value("Estimate", fg::Pruning::Estimate)
+        .value("Tail", fg::Pruning::Tail)
+        .value("Ratio", fg::Pruning::Ratio)
+        .value("Exact", fg::Pruning::Exact);
     py::enum_<fg::LogLevel>(m, "LogLevel")
         .value("error", fg::LogLevel::error)
         .value("warn", fg::LogLevel::warn)
@@ -256,13 +297,37 @@ PYBIND11_MODULE(_fastgann, m) {
         .def_readwrite("warmup", &fg::GpuSearchParams::warmup)
         .def_readwrite("repeat", &fg::GpuSearchParams::repeat);
 
+    const fg::CpuSearchParams cpu_search_defaults;
+    py::class_<fg::CpuSearchParams>(m, "CpuSearchParams")
+        .def(py::init([](int k, int beam, fg::Pruning pruning, float threshold, int threads, int warmup, int repeat) {
+            return fg::CpuSearchParams{k, beam, pruning, threshold, threads, warmup, repeat};
+        }), py::arg("k") = cpu_search_defaults.k, py::arg("beam") = cpu_search_defaults.beam,
+            py::arg("pruning") = cpu_search_defaults.pruning, py::arg("threshold") = cpu_search_defaults.threshold,
+            py::arg("threads") = cpu_search_defaults.threads, py::arg("warmup") = cpu_search_defaults.warmup,
+            py::arg("repeat") = cpu_search_defaults.repeat)
+        .def("__repr__", [](const fg::CpuSearchParams& params) {
+            return py::str("CpuSearchParams(k={}, beam={}, pruning={}, threshold={}, threads={}, warmup={}, repeat={})")
+                .format(params.k, params.beam, params.pruning, params.threshold, params.threads, params.warmup,
+                        params.repeat);
+        })
+        .def_readwrite("k", &fg::CpuSearchParams::k)
+        .def_readwrite("beam", &fg::CpuSearchParams::beam)
+        .def_readwrite("pruning", &fg::CpuSearchParams::pruning)
+        .def_readwrite("threshold", &fg::CpuSearchParams::threshold)
+        .def_readwrite("threads", &fg::CpuSearchParams::threads)
+        .def_readwrite("warmup", &fg::CpuSearchParams::warmup)
+        .def_readwrite("repeat", &fg::CpuSearchParams::repeat);
+
     py::class_<fg::SearchStats>(m, "SearchStats")
         .def_readonly("seconds", &fg::SearchStats::seconds)
         .def_readonly("merge_seconds", &fg::SearchStats::merge_seconds)
         .def_readonly("query_copy", &fg::SearchStats::query_copy)
         .def_readonly("shard_seconds", &fg::SearchStats::shard_seconds)
         .def_readonly("result_copy", &fg::SearchStats::result_copy)
-        .def_readonly("iters", &fg::SearchStats::iters);
+        .def_readonly("iters", &fg::SearchStats::iters)
+        .def_readonly("exact", &fg::SearchStats::exact)
+        .def_readonly("exact_fill", &fg::SearchStats::exact_fill)
+        .def_readonly("estimates", &fg::SearchStats::estimates);
 
     py::class_<PythonVectors>(m, "Vectors")
         .def(py::init<std::string, fg::DataType>(), py::arg("path"), py::arg("type") = fg::DataType::Float32)
@@ -329,30 +394,7 @@ PYBIND11_MODULE(_fastgann, m) {
             return std::make_unique<PythonGpuIndex>(fg::GpuIndex::load(vectors.value, graph, codebook, params));
         }, py::arg("vectors"), py::arg("graph"), py::arg("codebook"), py::arg("params") = fg::GpuLoadParams{})
         .def("search", [](PythonGpuIndex& index, py::handle input, fg::GpuSearchParams params) {
-            const auto queries = matrix<float>(input, "queries", "float32");
-            if (static_cast<size_t>(queries.shape(1)) != index.value.dim()) {
-                throw std::invalid_argument("queries must have " + std::to_string(index.value.dim()) + " columns");
-            }
-            const auto nq = queries.shape(0);
-            if (nq > std::numeric_limits<int32_t>::max()) {
-                throw std::invalid_argument("Too many queries for one search");
-            }
-            if (params.k < 1 || params.beam < params.k) {
-                throw std::invalid_argument("Search needs 1 <= k <= beam");
-            }
-            const auto k = static_cast<py::ssize_t>(params.k);
-            py::array_t<uint32_t> ids({nq, k});
-            py::array_t<float> dists({nq, k});
-            const auto* query_data = static_cast<const float*>(queries.data());
-            auto* id_data = ids.mutable_data();
-            auto* dist_data = dists.mutable_data();
-            fg::SearchStats stats;
-            {
-                py::gil_scoped_release release;
-                std::lock_guard lock(index.search_mutex);
-                index.value.search(query_data, static_cast<size_t>(nq), params, id_data, dist_data, &stats);
-            }
-            return py::make_tuple(std::move(ids), std::move(dists), std::move(stats));
+            return search_rows(index, input, params);
         }, py::arg("queries"), py::arg("params"))
         .def_property_readonly("size", [](const PythonGpuIndex& index) { return index.value.size(); })
         .def_property_readonly("dim", [](const PythonGpuIndex& index) { return index.value.dim(); })
@@ -361,6 +403,26 @@ PYBIND11_MODULE(_fastgann, m) {
         .def_property_readonly("shards", [](const PythonGpuIndex& index) { return index.value.shards(); })
         .def("placement", [](const PythonGpuIndex& index, size_t shard) { return index.value.placement(shard); },
              py::arg("shard") = 0);
+
+    py::class_<PythonCpuIndex>(m, "CpuIndex")
+        .def_static("load_node",
+                    [](const PythonVectors vectors, const std::string& graph, const std::string& codebook) {
+            py::gil_scoped_release release;
+            return std::make_unique<PythonCpuIndex>(fg::CpuIndex::load_node(vectors.value, graph, codebook));
+        }, py::arg("vectors"), py::arg("graph"), py::arg("codebook"))
+        .def_static("load_edge", [](const std::string& path, fg::Quantizer quantizer, size_t dim, int degree) {
+            py::gil_scoped_release release;
+            return std::make_unique<PythonCpuIndex>(fg::CpuIndex::load_edge(path, quantizer, dim, degree));
+        }, py::arg("path"), py::arg("quantizer"), py::arg("dim"), py::arg("degree") = 32)
+        .def("search", [](PythonCpuIndex& index, py::handle input, fg::CpuSearchParams params) {
+            return search_rows(index, input, params);
+        }, py::arg("queries"), py::arg("params"))
+        .def_property_readonly("size", [](const PythonCpuIndex& index) { return index.value.size(); })
+        .def_property_readonly("dim", [](const PythonCpuIndex& index) { return index.value.dim(); })
+        .def_property_readonly("degree", [](const PythonCpuIndex& index) { return index.value.degree(); })
+        .def_property_readonly("bits", [](const PythonCpuIndex& index) { return index.value.bits(); })
+        .def_property("entry", [](const PythonCpuIndex& index) { return index.value.entry(); },
+                      [](PythonCpuIndex& index, uint32_t node) { index.value.set_entry(node); });
 
     m.def("read_vectors", [](const std::string& path) { return rows_array(fg::read_vectors(path)); }, py::arg("path"));
     m.def("read_groundtruth", [](const std::string& path) { return rows_array(fg::read_groundtruth(path)); },

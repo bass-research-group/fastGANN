@@ -53,7 +53,7 @@ endforeach()
 # beam search and its scorers, preprocessing/ the graph, codebook and cache-rank builders, io/ the files
 # preprocessing writes and search reads, and the internal headers of each subsystem. Users see include/ only. Its build
 # flags and OpenMP reach every target that links it ──
-add_library(fastgann STATIC src/api/index.cu src/api/build.cpp src/api/files.cpp src/index/qg.cu
+add_library(fastgann STATIC src/api/index.cu src/api/cpu_index.cpp src/api/build.cpp src/api/files.cpp src/index/qg.cu
                             src/preprocessing/graph/symphonyqg_builder.cpp src/preprocessing/codebook/codebook.cpp
                             src/preprocessing/codebook/opq.cpp src/preprocessing/codebook/edge_codes.cpp)
 target_include_directories(fastgann PUBLIC ${PROJECT_SOURCE_DIR}/include PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -123,13 +123,15 @@ check_cxx_source_compiles("
 int main() { return 0; }" FASTGANN_CPU_SEARCH)
 unset(CMAKE_REQUIRED_FLAGS)
 if(FASTGANN_CPU_SEARCH)
+    # CpuIndex (api/cpu_index.cpp) is always built; without this definition its loads throw
+    target_compile_definitions(fastgann PRIVATE FASTGANN_CPU_SEARCH)
     target_sources(fastgann PRIVATE src/index/pq_edge_index.cpp src/cpu_search/scorers/rabitq_edge.cpp
                                     src/cpu_search/scorers/pq_edge.cpp src/cpu_search/scorers/rabitq_node.cpp)
     # The per-edge scorers keep the fast-math flags of SymphonyQG's search, on compile only: no fast-math startup code
     set_source_files_properties(src/cpu_search/scorers/rabitq_edge.cpp src/cpu_search/scorers/pq_edge.cpp
         PROPERTIES COMPILE_OPTIONS -Ofast)
 else()
-    message(STATUS "No AVX-512 BW and VNNI on this CPU: the CPU search (cpu_search) is not built")
+    message(STATUS "No AVX-512 BW and VNNI on this CPU: the CPU search (CpuIndex, cpu_search) is not built")
 endif()
 find_program(PATCH_EXECUTABLE patch)
 if(NOT PATCH_EXECUTABLE)

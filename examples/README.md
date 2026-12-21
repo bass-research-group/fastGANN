@@ -120,9 +120,18 @@ python3 python/search.py out-of-core  # Python
 
 The out-of-core example requests a 4 GiB GPU cache, reads cache misses directly from host memory and uses the saved cache rank from step 3. A shard that exceeds available GPU memory loads out-of-core even when placement is set to `InMemory`. An out-of-core load builds a cache rank if `shard.cache_rank` is empty.
 
-The program prints the files it loads, the actual placement and one line per beam, such as `beam  100  recall 95.24%  1059672 QPS`. Each run writes `sift/sift.csv` with the columns `k,beam,recall,qps`.
+Use the CPU search command to search on CPU cores instead of the GPU.
 
-All queries go to the GPU as one batch. `ids` and `dists` hold each query's `k` results, nearest first. The codebook sets the metric. With `InnerProduct`, distances come back negated so smaller values mean nearer neighbors for both metrics. Use `Float32` for a `.fvecs` base or `Uint8` for a `.bvecs` base. Queries are floats in both cases, and `read_vectors` converts `.bvecs` queries to floats. Keep the base vectors, graph and codebook in the same node order.
+```bash
+../build/examples/search cpu  # C++
+python3 python/search.py cpu  # Python
+```
+
+The CPU example loads the same graph and codebook into a `CpuIndex` and searches with all CPU threads. It needs a CPU with AVX-512 and VNNI, and an L2 RaBitQ codebook with 1, 2 or 4 bits, such as the default. See the [CPU search guide](../tools/CPU_SEARCH.md) for per-edge codes and pruning.
+
+The program prints the files it loads, the actual placement (GPU only) and one line per beam, such as `beam  100  recall 95.24%  1059672 QPS`. Each run writes `sift/sift.csv` with the columns `k,beam,recall,qps`.
+
+All queries go to the GPU, or to the CPU threads, as one batch. `ids` and `dists` hold each query's `k` results, nearest first. The codebook sets the metric. With `InnerProduct`, distances come back negated so smaller values mean nearer neighbors for both metrics. Use `Float32` for a `.fvecs` base or `Uint8` for a `.bvecs` base. Queries are floats in both cases, and `read_vectors` converts `.bvecs` queries to floats. Keep the base vectors, graph and codebook in the same node order.
 
 In Python, `fastgann.Vectors(data=array)` takes the base type and dimensions from a two-dimensional C-contiguous NumPy array of `float32` or `uint8`. Pass queries as a two-dimensional C-contiguous `float32` array with one column per dimension. `index.search` returns `(ids, dists, stats)`. The two result arrays have shape `(nq, k)`, with `uint32` IDs and `float32` distances. A wrong input dtype or shape raises `ValueError`.
 

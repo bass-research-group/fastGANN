@@ -14,6 +14,7 @@
 #include <string>
 
 #include "common/host_memory.hpp"
+#include "common/log.hpp"
 #include "quant/fastscan_impl.hpp"
 #include "quant/rotate_query.hpp"
 
@@ -84,8 +85,8 @@ public:
                 if ((bits & 0x7fffffffu) > 0x7f800000u) triple_x[j] = FLT_MAX;
             }
         }
-        printf("Loaded codebook: %zu nodes, dim=%zu, degree=%d, padded_dim=%zu, row_offset=%zu floats (entry_point=%u)\n",
-               num_nodes_, dim, degree_, padded_dim_, row_offset_, entry_point_);
+        log_info("Loaded per-edge RaBitQ index: %zu nodes, dim=%zu, degree=%d, padded_dim=%zu, entry point %u\n",
+                 num_nodes_, dim, degree_, padded_dim_, entry_point_);
     }
 
     QueryFactors query_prepare(const float* query_raw, const QueryBuffers& scratch) const {
