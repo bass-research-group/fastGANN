@@ -1,0 +1,34 @@
+#pragma once
+// Per-edge codes over a given graph, the indexes of cpu_search's rabitq_edge and pq_edge scorers, free of the
+// third-party headers they use. Each builder encodes every edge u -> v of the graph file against u, stores it with the
+// base vectors and neighbor lists, and writes one index file. Host-only.
+
+#include <string>
+
+#include "io/vector_file.hpp"
+
+/**
+ * @brief Build SymphonyQG's per-edge 1-bit RaBitQ index over a graph, as its own builder encodes the edges it chose.
+ *
+ * The entry point is the base vector nearest the centroid (index/entry.hpp). A row's unused slots (0xFFFFFFFF) repeat
+ * its last neighbor, since SymphonyQG's rows are full.
+ *
+ * @param graph graph file in the base's id order, its degree a positive multiple of 32
+ * @param path output index file, the format of SymphonyQG's QuantizedGraph::save_index
+ * @param threads OpenMP threads
+ * @throws std::invalid_argument when the graph does not match the base or a row has no neighbor, or the base's
+ * dimension is not 33 to 2048; std::runtime_error on a file error
+ */
+void build_edge_rabitq(const BaseRows& base, const std::string& graph, const std::string& path, int threads);
+
+/**
+ * @brief Build the per-edge 4-bit PQ index (QGEdgePQ, EGPQ) over a graph: the same rows as build_edge_rabitq, then 16
+ * centroids per 4 rotated dimensions trained on a sample of edge residuals, and one code and one float per edge.
+ *
+ * @param graph graph file in the base's id order, its degree a positive multiple of 32
+ * @param path output index file, QGEdgePQ::save_index's format
+ * @param threads OpenMP threads
+ * @throws std::invalid_argument as build_edge_rabitq, or when the dimension is above 1024; std::runtime_error on a file
+ * error
+ */
+void build_edge_pq(const BaseRows& base, const std::string& graph, const std::string& path, int threads);

@@ -54,7 +54,7 @@ endforeach()
 # build flags and OpenMP reach every target that links it ──
 add_library(fastgann STATIC src/api/index.cu src/api/build.cpp src/api/files.cpp src/index/qg.cu
                             src/preprocessing/graph/symphonyqg_builder.cpp src/preprocessing/codebook/codebook.cpp
-                            src/preprocessing/codebook/opq.cpp)
+                            src/preprocessing/codebook/opq.cpp src/preprocessing/codebook/edge_codes.cpp)
 target_include_directories(fastgann PUBLIC ${PROJECT_SOURCE_DIR}/include PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_options(fastgann PUBLIC
     $<$<COMPILE_LANGUAGE:CUDA>:-O3 -Xcompiler=-fopenmp>
@@ -87,8 +87,9 @@ else()
 endif()
 
 # ── The graph builder: SymphonyQG (Apache-2.0), the submodule third_party/SymphonyQG at its final upstream commit, as
-# the fastGANN paper's graphs were built. We patch the build-directory copies to expose the neighbor lists and
-# repair the AVX2 fallback, so the pinned submodule stays as upstream ──
+# the fastGANN paper's graphs were built, and the base of the per-edge codes. We patch the build-directory copies to
+# expose the neighbor lists to the graph export and the per-edge PQ builder and repair the AVX2 fallback, so the
+# pinned submodule stays as upstream ──
 set(_symqg ${PROJECT_SOURCE_DIR}/third_party/SymphonyQG/symqglib)
 if(NOT EXISTS ${_symqg}/qg/qg_builder.hpp)
     message(FATAL_ERROR "third_party/SymphonyQG is empty: run 'git submodule update --init'")
@@ -132,9 +133,8 @@ foreach(_header _patch IN ZIP_LISTS _symqg_headers _symqg_patches)
     file(REMOVE "${_patched_header}")
 endforeach()
 target_include_directories(fastgann SYSTEM PRIVATE ${CMAKE_BINARY_DIR}/third_party)
-set_source_files_properties(src/preprocessing/graph/symphonyqg_builder.cpp PROPERTIES
-    COMPILE_DEFINITIONS EIGEN_DONT_PARALLELIZE
-    COMPILE_OPTIONS "-Ofast;-ftree-vectorize")
+set_source_files_properties(src/preprocessing/graph/symphonyqg_builder.cpp src/preprocessing/codebook/edge_codes.cpp
+    PROPERTIES COMPILE_DEFINITIONS EIGEN_DONT_PARALLELIZE COMPILE_OPTIONS "-Ofast;-ftree-vectorize")
 
 # ── The second graph builder: DiskANN's in-memory Vamana (MIT), the submodule third_party/DiskANN on its C++ branch. Only
 # the sources that builder needs, without MKL, libaio and tcmalloc: third_party/diskann-pq.cpp and diskann-libaio.h stand
