@@ -256,6 +256,26 @@ CodebookParams resolve_codebook(CodebookParams params, size_t dim) {
 std::vector<char> codebook_image(const Vectors& vectors, const CodebookParams& requested) {
     const auto start = std::chrono::steady_clock::now();
     const BaseRows base(vectors);
+    // Float rows are checked as Index::load checks them: one NaN or infinity spoils the centroid and every code.
+    auto check_finite = [&]<typename T>() {
+        auto finite = [&](size_t i, size_t j) {
+            const T x = reinterpret_cast<const T*>(base.raw(i))[j];
+            if constexpr (std::is_same_v<T, __half>) return std::isfinite(__half2float(x));
+            else return std::isfinite(x);
+        };
+        size_t bad = base.count();
+#pragma omp parallel for reduction(min : bad)
+        for (size_t i = 0; i < base.count(); ++i)
+            for (size_t j = 0; j < base.dim(); ++j)
+                if (!finite(i, j)) bad = std::min(bad, i);
+        if (bad == base.count()) return;
+        size_t col = 0;
+        while (finite(bad, col)) ++col;
+        throw std::invalid_argument("Expected a finite value at row " + std::to_string(bad) + ", column " +
+                                    std::to_string(col));
+    };
+    if (base.type() == DataType::Float16) check_finite.template operator()<__half>();
+    if (base.type() == DataType::Float32) check_finite.template operator()<float>();
     const CodebookParams params = resolve_codebook(requested, base.dim());
     const bool ip = params.metric == Metric::InnerProduct;
     std::vector<char> image;
