@@ -18,15 +18,15 @@ fastGANN is an ultra-fast approximate nearest neighbor search (ANNS) system on G
 - **No per-dataset tuning.** fastGANN adjusts its runtime parameters (pruning aggressiveness and speculation width) during each search, reaching near-static-optimal performance without manual tuning.
 - **Various graph and quantizer support.** Search any flat graph, e.g., SymQG, DiskANN (Vamana) or CAGRA graphs, built with fastGANN or imported, and pair it with RaBitQ, TurboQuant, PQ or OPQ for GPU-accelerated search.
 
-How fastGANN compares with other GPU ANNS methods (fastGANN's speedup over each, at 95% recall@100):
+How fastGANN compares with other GPU ANNS methods (fastGANN's speedup over each, at 95% recall@100, default graph degree = 32):
 
 | Method | Search speed (our speedup) | Scale beyond one GPU | Tuning | Graphs and quantizers |
 |---|---|---|---|---|
-| [CAGRA (cuVS)](https://github.com/NVIDIA/cuvs) | **6.5×** on L40S, 4.4× on H200 (geomean) | Multi-GPU; no out-of-core: OOM on T2I-1B, 4×H200 | Kernel and team size auto-chosen | Own graph (kNN + rank based pruning), degree 64; fp32/VPQ |
-| [PathWeaver](https://github.com/AIS-SNU/PathWeaver) | **5.2×** on L40S, 5.5× on H200 | Multi-GPU; no out-of-core; per-edge codes inflate index: OOM on SIFT100M, 1×A100 | Fixed defaults; best prune ratio and cool-down need a per-dataset sweep | CAGRA graph (degree 64) + per-edge sign vector (1 bit/dim) |
-| [Jasper](https://github.com/saltsystemslab/Jasper) | **4.6×** on L40S, 11.0× on H200 | Single GPU, in-memory | Fixed R = 64; block size set by dimension | Own Vamana graph with batch updates; fp16 or 4-bit RaBitQ |
+| [CAGRA (cuVS)](https://github.com/NVIDIA/cuvs) | **6.5×** on L40S, 4.4× on H200 (geomean) | Multi-GPU; no out-of-core: OOM on T2I-1B, 4×H200 | Kernel and team size auto-chosen | Own graph (kNN + rank based pruning); fp32/VPQ |
+| [PathWeaver](https://github.com/AIS-SNU/PathWeaver) | **5.2×** on L40S, 5.5× on H200 | Multi-GPU; no out-of-core; per-edge codes inflate index: OOM on SIFT100M, 1×40GB A100 | Best prune ratio and cool-down need a per-dataset sweep | CAGRA graph + per-edge sign vector (1 bit/dim) |
+| [Jasper](https://github.com/saltsystemslab/Jasper) | **4.6×** on L40S, 11.0× on H200 | Single GPU, in-memory | Bits/dim set by hand (default 4) | Own Vamana graph with batch updates; fp16 + optional per-node RaBitQ |
 | [IVF-RaBitQ](https://github.com/Stardust-SJF/cuvs_rabitq) | **12.8×** on L40S, 23.7× on H200 | Single GPU, in-memory | Bits/dim set by hand (default 8) | IVF, no graph; extended RaBitQ, no exact rerank |
-| [GustANN](https://github.com/thustorage/GustANN) | **1.7×** at 1B on one H200; **3.2–9.2×** at 100M | Single GPU, out-of-core (on SSD); no inner product | I/O knobs (B, T, C) set by hand; per-backend presets | Vamana graph (R = 128); PQ codes |
+| [GustANN](https://github.com/thustorage/GustANN) | **1.7×** at 1B on one H200; **3.2–9.2×** at 100M | Single GPU, out-of-core (on DRAM or SSD); no inner product | I/O knobs (B, T, C) set by hand; per-backend presets | Vamana graph; PQ codes |
 | **fastGANN** | **Fastest** on every dataset and all 6 GPU models (RTX 2000 Ada to H200) | **Multi-GPU and out-of-core:** 1.47M QPS on SIFT1B, 1.62M on DEEP1B (4×H200), **3.4× over cuVS** | **No hand-tuning needed:** pruning ratio ρ and speculation width θ auto-adapt | **Any flat graph**, e.g., SymQG, Vamana, CAGRA; **diverse quantization**, e.g., PQ, RaBitQ, TurboQuant |
 
 ## 🚀 Quick start
