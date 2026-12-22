@@ -4,7 +4,7 @@ Run the SIFT1M examples from this directory (`cd examples`). Both languages shar
 
 ### 0. Compile fastGANN
 
-Run this step from the repository root and the remaining steps from `examples/`. Build the C++ examples, install the Python package, or do both. The first build compiles the kernels for the detected GPU and takes about 10-15 minutes.
+Run this step from the repository root and the remaining steps from `examples/`. Build the C++ examples, install the Python package, or do both. The first build compiles the kernels for the detected GPU and takes about 20 minutes.
 
 For C++, build the library and the example programs into `build/`:
 

@@ -50,7 +50,7 @@ For Python, install the package from the repository root.
 pip install .
 ```
 
-The first build compiles the kernels for the detected GPU and takes about 10-15 minutes.
+The first build compiles the kernels for the detected GPU and takes about 20 minutes.
 
 Some parts need extra libraries. Without them, everything else still builds and works.
 
