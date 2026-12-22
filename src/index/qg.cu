@@ -1,5 +1,6 @@
 // One shard's GPU search on its device (QuantizationGraph::gpu_search), with the entry point and the cache
-// rank it builds at load. The search kernels are compiled here (search/kernel_selection.cuh).
+// rank it builds at load. The search kernels are compiled in search/select_resident.cu, select_direct.cu and
+// select_delayed.cu, one file per fetch mode.
 
 #include <algorithm>
 #include <chrono>
@@ -99,9 +100,9 @@ void QuantizationGraph::gpu_search(
                                      " and at most 2^30 nodes");
         }
     }
-    const SearchKernel kernel = fetch == FETCH_RESIDENT ? select_kernel<FETCH_RESIDENT>(key)
-                              : fetch == FETCH_DIRECT   ? select_kernel<FETCH_DIRECT>(key)
-                                                        : select_kernel<FETCH_DELAYED>(key);
+    const SearchKernel kernel = fetch == FETCH_RESIDENT ? select_kernel_resident(key)
+                              : fetch == FETCH_DIRECT   ? select_kernel_direct(key)
+                                                        : select_kernel_delayed(key);
     if (kernel == nullptr) {
         log_error("No %s kernel for quant=%s qbits=%d code_dims=%d degree=%d uint8_rows=%d\n", mode,
                 quant_name(key.quant), key.qbits, key.code_dims, key.degree, key.uint8_rows);

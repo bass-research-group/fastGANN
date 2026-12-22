@@ -54,6 +54,7 @@ endforeach()
 # preprocessing writes and search reads, and the internal headers of each subsystem. Users see include/ only. Its build
 # flags and OpenMP reach every target that links it ──
 add_library(fastgann STATIC src/api/index.cu src/api/cpu_index.cpp src/api/build.cpp src/api/files.cpp src/index/qg.cu
+                            src/search/select_resident.cu src/search/select_direct.cu src/search/select_delayed.cu
                             src/preprocessing/graph/symphonyqg_builder.cpp src/preprocessing/codebook/codebook.cpp
                             src/preprocessing/codebook/opq.cpp src/preprocessing/codebook/edge_codes.cpp)
 target_include_directories(fastgann PUBLIC ${PROJECT_SOURCE_DIR}/include PRIVATE ${PROJECT_SOURCE_DIR}/src)

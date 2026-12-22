@@ -114,3 +114,9 @@ static SearchKernel select_kernel(KernelKey key) {
     }
     return kernel;
 }
+
+// select_kernel for each fetch mode, each compiled in its own file (select_resident.cu, select_direct.cu,
+// select_delayed.cu), so the three build in parallel.
+SearchKernel select_kernel_resident(KernelKey key);
+SearchKernel select_kernel_direct(KernelKey key);
+SearchKernel select_kernel_delayed(KernelKey key);
