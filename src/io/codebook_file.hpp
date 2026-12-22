@@ -1,6 +1,7 @@
 #pragma once
-// The codebook file format: its header tags, the writer (node_image, write_node), the metric read, and a codebook to
-// load as a file or an image in memory. QuantizationGraph's constructor (index/qg.hpp) reads the rest. Host-only.
+// The codebook file format: its header tags, the writer (node_image, write_node), the header and metric reads, and a
+// codebook to load as a file or an image in memory. QuantizationGraph's constructor (index/qg.hpp) and
+// RabitqNodeIndex (index/rabitq_node_index.hpp) read the rest. Host-only.
 //
 // File: "FGNODE01", uint32 version, n, dim, bits, metric (0 L2, 1 IP), uint64 seed. Version 2, RaBitQ, then
 // holds uint32 NODE_ROT_FWHT and the code dimension cdim = node_paddim, the cdim FWHT signs pre-scaled by
@@ -19,6 +20,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <istream>
 #include <stdexcept>
 #include <streambuf>
 #include <string>
@@ -130,6 +132,44 @@ inline void write_node(const std::string& path, uint32_t n, uint32_t dim, uint32
     std::ofstream f(path, std::ios::binary);
     f.write(image.data(), static_cast<std::streamsize>(image.size()));
     if (!f) throw std::runtime_error("Cannot write node codebook: " + path);
+}
+
+/** @brief The fixed fields at the front of a codebook, up to the rotation payload. */
+struct NodeHeader {
+    uint32_t version = 0, n = 0, dim = 0, bits = 0, metric = 0;  // metric 0 L2, 1 IP
+    uint64_t seed = 0;
+    uint32_t rotation = 0;                                       // a NODE_ROT_* tag
+    uint32_t cdim = 0;                                           // code dimension
+    QuantType quant = QUANT_RBQ;                                 // version 4 stores it; version 2 is RaBitQ
+    /** @brief Bytes of the header in the file. */
+    size_t bytes() const { return version == 4 ? 48 : 44; }
+};
+
+/**
+ * @brief Read a codebook's header, leaving the stream at the rotation payload. Callers check the shape and what they
+ * support.
+ * @throws std::runtime_error on a short read, a wrong magic, version 1 or 3, a metric other than L2 or IP, or an
+ * unknown quantizer
+ */
+inline NodeHeader read_node_header(std::istream& in, const std::string& path) {
+    char magic[8]{};
+    uint32_t head[5]{};
+    NodeHeader h;
+    in.read(magic, 8);
+    in.read(reinterpret_cast<char*>(head), sizeof(head));
+    in.read(reinterpret_cast<char*>(&h.seed), sizeof(h.seed));
+    if (in && !std::memcmp(magic, "FGNODE01", 8) && head[0] == 3)
+        throw std::runtime_error(
+            "Version 3 node codebook (old TurboQuant quantizer ids), rebuild it with build_codebook: " + path);
+    if (!in || std::memcmp(magic, "FGNODE01", 8) || (head[0] != 2 && head[0] != 4) || head[4] > 1)
+        throw std::runtime_error("Invalid or unsupported node-codebook header or version: " + path);
+    h.version = head[0], h.n = head[1], h.dim = head[2], h.bits = head[3], h.metric = head[4];
+    uint32_t extra[3] = {0, 0, static_cast<uint32_t>(QUANT_RBQ)};
+    in.read(reinterpret_cast<char*>(extra), h.version == 4 ? 12 : 8);
+    if (!in || extra[2] > static_cast<uint32_t>(QUANT_PQ))
+        throw std::runtime_error("Invalid or unsupported node-codebook quantizer: " + path);
+    h.rotation = extra[0], h.cdim = extra[1], h.quant = static_cast<QuantType>(extra[2]);
+    return h;
 }
 
 /** @brief Read the metric (1 = IP, 0 = L2) from a codebook header: "FGNODE01", uint32 version, n, dim, bits, metric. */

@@ -173,8 +173,8 @@ An optional last argument, `degree`, sets the neighbor IDs per node in the outpu
 Use the new file in place of any other graph:
 
 ```python
-index = fastgann.Index.load(base, "sift/sift.diskann.graph", "sift/sift.rabitq4.l2.codebook")
-ids, dists, stats = index.search(queries, fastgann.SearchParams(k=10, beam=64))
+index = fastgann.GpuIndex.load(base, "sift/sift.diskann.graph", "sift/sift.rabitq4.l2.codebook")
+ids, dists, stats = index.search(queries, fastgann.GpuSearchParams(k=10, beam=64))
 ```
 
 A codebook depends only on the base vectors, so every graph of a dataset can share it. A [cache rank](../tools/CACHE_RANK.md) depends on the graph, so build one for each.

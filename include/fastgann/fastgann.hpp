@@ -1,5 +1,6 @@
 #pragma once
-// The fastGANN C++ API, the one include for users: load a quantized graph index on one or more GPUs and search it.
+// The fastGANN C++ API, the one include for users: load a quantized graph index on one or more GPUs, or on the CPU,
+// and search it.
 // Host-only, no CUDA headers.
 
 #include <cstddef>
@@ -19,8 +20,11 @@ namespace fastgann {
  */
 enum class LogLevel : int { error = 0, warn = 1, info = 2, debug = 3 };
 
-/** @brief Element type of the base vectors: Float32 (.fvecs, float data) or Uint8 (.bvecs, uint8_t data). */
-enum class DataType { Float32, Uint8 };
+/** @brief Raw vector elements. Float16 uses IEEE binary16, with no scaling. */
+enum class DataType { Float32, Uint8, Float16, Auto };
+
+/** @brief Infer a vector file's element type from its extension. Unknown extensions default to Float32. */
+DataType vector_file_type(const std::string& path);
 
 /**
  * @brief Codebook quantizer for L2 or inner product: RaBitQ, MSE-only TurboQuant, PQ or OPQ (PQ after a learned
@@ -56,18 +60,18 @@ enum class CacheMiss { Direct, Delayed };
 inline constexpr double MAX_CACHE = std::numeric_limits<double>::infinity();
 
 /**
- * @brief Base vectors of one shard: a .fvecs/.bvecs file streamed into the index, or n x dim vectors in host memory.
+ * @brief Base vectors of one shard: a .fvecs/.hvecs/.bvecs file streamed into the index, or n x dim vectors in host memory.
  *
  * Give exactly one of path and data. The rows must be in the id order of the shard's graph and codebook.
  */
 struct Vectors {
-    /** @brief A .fvecs (Float32) or .bvecs (Uint8) file: each row an int32 dimension, then dim values. */
+    /** @brief A .fvecs (Float32), .hvecs (Float16) or .bvecs (Uint8) file: each row an int32 dimension, then dim values. */
     std::string path;
-    /** @brief n x dim row-major vectors of the given type; read during Index::load only. */
+    /** @brief n x dim row-major vectors of the given type; read during a load or build only. */
     const void* data = nullptr;
     size_t n = 0, dim = 0;                // with data; read from the file with path
-    /** @brief Element type of the file or the data; every shard of an index uses the same type. */
-    DataType type = DataType::Float32;
+    /** @brief Input type, common to all shards. Auto infers from the file or assumes Float32 for a pointer. */
+    DataType type = DataType::Auto;
 };
 
 /**
@@ -81,7 +85,7 @@ struct Shard {
     std::string graph;
     /**
      * @brief Saved codebook of these vectors, optional. Its header decides the quantizer, bits, subspaces and metric;
-     * without one the load builds a codebook under LoadParams::codebook.
+     * without one the load builds a codebook under GpuLoadParams::codebook.
      */
     std::string codebook;
     /** @brief Saved cache rank of this graph, optional; an out-of-core load without one builds it. */
@@ -150,6 +154,12 @@ struct CacheRankParams {
     int path_steps = 2;                   // HopDegreePath: walk length of the in-path count, 1 to 8
 };
 
+/** @brief How build_edge_index codes the edges of a graph for the CPU search. */
+struct EdgeIndexParams {
+    Quantizer quantizer = Quantizer::RaBitQ;  // RaBitQ: 1 bit per dimension; PQ: 4 bits per 4 dimensions
+    int threads = 0;                          // CPU threads, 0 for all
+};
+
 /**
  * @brief The GPU cache of an out-of-core index.
  *
@@ -164,8 +174,8 @@ struct CacheConfig {
     CacheRankParams rank;                 // rule of the cache rank; a saved rank must follow the same rule
 };
 
-/** @brief How Index::load places the shards on the GPUs. */
-struct LoadParams {
+/** @brief How GpuIndex::load places the shards on the GPUs. */
+struct GpuLoadParams {
     std::vector<int> devices;             // empty: every visible GPU; shard i runs on devices[i % devices.size()]
     CodebookParams codebook;              // used only for a shard without a saved codebook
     /** @brief Requested placement of every shard; a shard that does not fit in memory loads out-of-core anyway. */
@@ -173,10 +183,13 @@ struct LoadParams {
     CacheConfig cache;                    // used only by a shard that loads out-of-core
     bool theta_trace = false;             // print the theta planner's choices at each search
     bool cache_trace = false;             // print the cache size and, at each search, its counters
+    /** @brief Raw storage on every shard. Auto preserves the input. Queries and scores always use float.
+     * Float16 may round values. Conversion to Uint8 requires integers in [0,255]. */
+    DataType dtype = DataType::Auto;
 };
 
-/** @brief Parameters of one Index::search. */
-struct SearchParams {
+/** @brief Parameters of one GpuIndex::search. */
+struct GpuSearchParams {
     /** @brief Results per query, 1 <= k <= beam. */
     int k = 10;
     /** @brief Beam size of the graph search; a wider beam raises recall and search time. */
@@ -185,14 +198,42 @@ struct SearchParams {
     int repeat = 1;                       // timing only: timed launches; the search time is their median
 };
 
-/** @brief What one search measured. Times in seconds. */
+/** @brief Which neighbors CpuIndex::search gives an exact distance, chosen by their code estimates. */
+enum class Pruning {
+    /** None: the beam is ranked by estimates, and only expanded nodes get an exact distance. */
+    Estimate,
+    /** Those whose estimate is below threshold times the beam's worst distance; all of them until the beam is full. */
+    Tail,
+    /** The best part of each node's neighbors by estimate, dropping the part threshold. */
+    Ratio,
+    /** All of them; the codes are not used. */
+    Exact
+};
+
+/** @brief Parameters of one CpuIndex::search. */
+struct CpuSearchParams {
+    /** @brief Results per query, 1 <= k <= beam. */
+    int k = 10;
+    /** @brief Beam size of the graph search; a wider beam raises recall and search time. */
+    int beam = 64;
+    Pruning pruning = Pruning::Estimate;
+    float threshold = 1.0f;               // Tail: the multiplier, above 0; Ratio: the part dropped, 0 to below 1
+    int threads = 0;                      // CPU threads, 0 for all
+    int warmup = 0;                       // timing only: untimed runs before the timed ones
+    int repeat = 1;                       // timing only: timed runs; the search time is their median
+};
+
+/** @brief What one search of a GpuIndex or a CpuIndex measured; a field the other one does not measure stays empty. */
 struct SearchStats {
-    double seconds = 0;                   // the slowest shard's search, transfers excluded
-    double merge_seconds = 0;             // the shard merge, 0 with one shard
-    std::vector<double> query_copy;       // per shard
-    std::vector<double> shard_seconds;    // per shard
-    std::vector<double> result_copy;      // per shard
-    std::vector<uint32_t> iters;          // per query, the most iterations over its shards
+    double seconds = 0;                   // the search; GPU: the slowest shard's, transfers excluded
+    double merge_seconds = 0;             // GPU: the shard merge, 0 with one shard
+    std::vector<double> query_copy;       // GPU: per shard
+    std::vector<double> shard_seconds;    // GPU: per shard
+    std::vector<double> result_copy;      // GPU: per shard
+    std::vector<uint32_t> iters;          // per query; GPU: the most iterations over its shards; CPU: nodes expanded
+    std::vector<uint32_t> exact;          // CPU, per query: exact distances
+    std::vector<uint32_t> exact_fill;     // CPU, per query: exact distances that fill a result short of k
+    std::vector<uint32_t> estimates;      // CPU, per query: code estimates
 };
 
 /**
@@ -200,9 +241,9 @@ struct SearchStats {
  *
  * Create it with load. Node i of shard s has the global id i plus the total size of shards 0 .. s - 1. With two or
  * more shards and shard i on GPU i for every i, the per-shard results merge on the GPUs; otherwise they merge on the
- * host. An Index is movable, not copyable, and frees its GPU memory when destroyed.
+ * host. A GpuIndex is movable, not copyable, and frees its GPU memory when destroyed.
  */
-class Index {
+class GpuIndex {
 public:
     /**
      * @brief Load the shards, each on its GPU, deciding in-memory or out-of-core per shard.
@@ -217,22 +258,22 @@ public:
      * @throws std::invalid_argument on inconsistent shards or parameters, std::runtime_error on a file, CUDA or
      * memory error
      */
-    static Index load(const std::vector<Shard>& shards, const LoadParams& params = {});
+    static GpuIndex load(const std::vector<Shard>& shards, const GpuLoadParams& params = {});
     /**
      * @brief Load a single shard, as load({{vectors, graph, codebook}}, params): an empty codebook is built, and
      * out-of-core, the cache rank is built at load.
      */
-    static Index load(const Vectors& vectors, const std::string& graph, const std::string& codebook,
-                      const LoadParams& params = {});
+    static GpuIndex load(const Vectors& vectors, const std::string& graph, const std::string& codebook,
+                      const GpuLoadParams& params = {});
 
     /**
      * @brief Search nq queries for the k nearest of every shard, merged into global ids.
      *
      * Each query's results come nearest first; slots past the last result found hold UINT32_MAX and FLT_MAX.
      * Inner-product distances come back negated, so smaller is nearer under both metrics. One search at a time per
-     * Index.
+     * GpuIndex.
      *
-     * @param queries nq x dim floats on the host, also for a Uint8 index
+     * @param queries nq x dim floats on the host, for all storage types
      * @param nq number of queries, below 2^31
      * @param ids nq x k host buffer of result ids
      * @param dists nq x k host buffer of result distances
@@ -240,7 +281,7 @@ public:
      * @throws std::invalid_argument when k < 1, beam < k or nq is too large, std::runtime_error when a shard's search
      * fails
      */
-    void search(const float* queries, size_t nq, const SearchParams& params, uint32_t* ids, float* dists,
+    void search(const float* queries, size_t nq, const GpuSearchParams& params, uint32_t* ids, float* dists,
                 SearchStats* stats = nullptr);
 
     size_t size() const;                  // nodes over all shards
@@ -252,13 +293,82 @@ public:
      * the last shard. */
     Placement placement(size_t shard = 0) const;
 
-    Index(Index&&) noexcept;
-    Index& operator=(Index&&) noexcept;
-    ~Index();
+    GpuIndex(GpuIndex&&) noexcept;
+    GpuIndex& operator=(GpuIndex&&) noexcept;
+    ~GpuIndex();
 
 private:
     struct Impl;
-    explicit Index(std::unique_ptr<Impl> impl);
+    explicit GpuIndex(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+
+/**
+ * @brief A graph index searched on the CPU, with one code per node or one per edge, for L2 distance.
+ *
+ * Create it with load_node or load_edge. The search is fastest with AVX-512 and VNNI; built on other CPUs, it uses
+ * slower AVX2 code. A CpuIndex is movable, not copyable.
+ */
+class CpuIndex {
+public:
+    /**
+     * @brief Load per-node RaBitQ codes: the base vectors, a graph and a codebook, the files of a GpuIndex shard.
+     *
+     * The base vectors and the graph are read into memory. A graph slot of 0xFFFFFFFF is skipped. The search starts
+     * from the base vector nearest the mean of all vectors, as on the GPU.
+     *
+     * @param vectors the base vectors, in the graph's id order; at most 2^31 of them
+     * @param graph fixed-degree graph file, as in Shard::graph
+     * @param codebook a codebook from build_codebook: RaBitQ, L2, 1, 2 or 4 bits. Each vector's code must fill whole
+     * 64-byte lines: 4 bits need more than 64 dimensions, 2 bits more than 128, 1 bit more than 256; at most 4096.
+     * @throws std::invalid_argument when the files do not match or are not supported, std::runtime_error on a file error
+     */
+    static CpuIndex load_node(const Vectors& vectors, const std::string& graph, const std::string& codebook);
+    /**
+     * @brief Load a per-edge index from build_edge_index, or an index saved by SymphonyQG with 1-bit codes.
+     *
+     * The whole file is read into memory. The search starts from the node the index stores.
+     *
+     * @param path the index file
+     * @param quantizer RaBitQ or PQ, as it was built
+     * @param dim the dimension of its vectors
+     * @param degree the degree of the graph it was built from, a multiple of 32
+     * @throws std::invalid_argument on an unsupported quantizer, dimension or degree, std::runtime_error when the file
+     * does not match them or on a file error
+     */
+    static CpuIndex load_edge(const std::string& path, Quantizer quantizer, size_t dim, int degree = 32);
+
+    /**
+     * @brief Search nq queries for the k nearest base vectors by L2 distance.
+     *
+     * Each query's results come nearest first, with squared distances. One search at a time per CpuIndex.
+     *
+     * @param queries nq x dim floats
+     * @param nq number of queries, below 2^31
+     * @param ids nq x k result ids
+     * @param dists nq x k squared distances
+     * @param stats receives the time and, per query, the work counters, unless null. Per-node codes under
+     * Pruning::Estimate keep no counters.
+     * @throws std::invalid_argument when k < 1, beam < k, k > size(), nq is too large, or a parameter is out of range
+     */
+    void search(const float* queries, size_t nq, const CpuSearchParams& params, uint32_t* ids, float* dists,
+                SearchStats* stats = nullptr);
+
+    size_t size() const;
+    size_t dim() const;
+    int degree() const;
+    int bits() const;                     // bits per code: 1, 2 or 4 per node; 1 for per-edge RaBitQ, 4 for PQ
+    uint32_t entry() const;               // the start node of every search
+    /** @brief Start every search from this node; throws std::out_of_range past the last node. */
+    void set_entry(uint32_t node);
+
+    CpuIndex(CpuIndex&&) noexcept;
+    CpuIndex& operator=(CpuIndex&&) noexcept;
+    ~CpuIndex();
+
+private:
+    struct Impl;
+    explicit CpuIndex(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
 };
 
@@ -280,7 +390,7 @@ void build_codebook(const Vectors& vectors, const std::string& path, const Codeb
  *
  * The file records the method, the rule and the graph's shape and file size, and for HopDegreePath the entry point,
  * which comes from the base vectors as at search; a load throws when any of them differ from the graph, the entry
- * point or LoadParams::cache.rank. The file is written under a temporary name and renamed, so a failed build leaves
+ * point or GpuLoadParams::cache.rank. The file is written under a temporary name and renamed, so a failed build leaves
  * no partial rank.
  *
  * @param vectors the base vectors the graph was built on, in its id order; read for HopDegreePath only
@@ -291,6 +401,23 @@ void build_codebook(const Vectors& vectors, const std::string& path, const Codeb
  */
 void build_cache_rank(const Vectors& vectors, const std::string& graph, const std::string& path,
                       const CacheRankParams& params = {});
+
+/**
+ * @brief Build a per-edge index of a graph for the CPU search and save it.
+ *
+ * Each edge u -> v gets a code of v's vector relative to u's. The index holds the base vectors, the graph and these
+ * codes in one file. The codes use a random rotation, so two builds give slightly different results. A row's unused
+ * slots (0xFFFFFFFF) repeat its last neighbor. The file is written under a temporary name and renamed, so a failed
+ * build leaves no partial index.
+ *
+ * @param vectors the base vectors the graph was built on, in its id order; 33 to 2048 dimensions, at most 1024 for PQ
+ * @param graph fixed-degree graph file, as in Shard::graph; its degree a multiple of 32
+ * @param path output index file
+ * @throws std::invalid_argument when params are out of range, the vectors do not match the graph or a row has no
+ * neighbor, std::runtime_error on a file error
+ */
+void build_edge_index(const Vectors& vectors, const std::string& graph, const std::string& path,
+                      const EdgeIndexParams& params = {});
 
 /**
  * @brief Build a fixed-degree graph of the base vectors for L2 search and save it as a graph file (Shard::graph).
@@ -334,9 +461,9 @@ struct Rows {
 };
 
 /**
- * @brief Read a .fvecs or .bvecs file (by its extension) as floats, e.g. the queries of Index::search.
+ * @brief Read a .fvecs, .hvecs or .bvecs file (by its extension) as floats, e.g. the queries of GpuIndex::search.
  *
- * @param path a .fvecs file (rows of an int32 dimension, then dim floats) or a .bvecs file (dim uint8 values)
+ * @param path a .fvecs file (rows of an int32 dimension, then dim floats) or its .hvecs or .bvecs equivalent
  * @throws std::runtime_error when the file cannot be read or its rows are not all of one dimension
  */
 Rows<float> read_vectors(const std::string& path);
@@ -353,7 +480,7 @@ Rows<uint32_t> read_groundtruth(const std::string& path);
  *
  * A result id repeated within a query counts once.
  *
- * @param ids nq x k result ids, as Index::search returns them
+ * @param ids nq x k result ids, as GpuIndex::search returns them
  * @param groundtruth at least nq rows of at least k ids
  * @throws std::invalid_argument when k < 1 or groundtruth has fewer than nq rows or fewer than k ids per row
  */

@@ -39,6 +39,7 @@ struct CliConfig {
     std::string miss;  // -miss: direct or delayed; empty takes direct
     std::string cache_rank;  // -cache-rank: hop-degree-path or in-degree; empty takes hop-degree-path
     bool u8 = false;
+    fastgann::DataType dtype = fastgann::DataType::Auto;
     int warmup = 2;   // untimed launches per sweep point
     int repeat = 3;   // timed launches per sweep point; the search time is their median
     bool theta_trace = false;
@@ -103,7 +104,8 @@ static void print_usage(const char* prog) {
             "\n"
             "Search:\n"
             "  -degree <d>             check the graph degree\n"
-            "  -u8                     .bvecs uint8 data files\n"
+            "  -u8                     require .bvecs input (default: infer from .fvecs/.hvecs/.bvecs)\n"
+            "  -dtype <type>           raw storage: auto (preserve input), fp32, fp16 or uint8\n"
             "\n"
             "Timing:\n"
             "  -warmup <n>             untimed launches per sweep point (default 2)\n"
@@ -187,7 +189,16 @@ static bool parse_cli(int argc, char** argv, CliConfig& cfg) {
             return false;
         }
         const std::string value = argv[++arg_idx];
-        if (arg == "-csv") {
+        if (arg == "-dtype" || arg == "--dtype") {
+            if (value == "fp16") cfg.dtype = fastgann::DataType::Float16;
+            else if (value == "fp32") cfg.dtype = fastgann::DataType::Float32;
+            else if (value == "uint8") cfg.dtype = fastgann::DataType::Uint8;
+            else if (value == "auto") cfg.dtype = fastgann::DataType::Auto;
+            else {
+                log_error("Invalid -dtype: %s (expected auto, fp32, fp16 or uint8)\n", value.c_str());
+                return false;
+            }
+        } else if (arg == "-csv") {
             cfg.csv_file = value;
         } else if (arg == "-iters") {
             cfg.iters_file = value;
@@ -312,10 +323,10 @@ static bool parse_cli(int argc, char** argv, CliConfig& cfg) {
         return false;
     }
 
-    // [4] -u8 reads .bvecs bases; without it, fvecs
+    // [4] keep -u8 as an explicit check for old command lines
     for (const std::string& file : cfg.data_files) {
-        if (file.ends_with(".bvecs") != cfg.u8) {
-            log_error("%s: -u8 takes .bvecs data files, fp32 runs take .fvecs\n", file.c_str());
+        if (cfg.u8 && !file.ends_with(".bvecs")) {
+            log_error("%s: -u8 takes .bvecs data files\n", file.c_str());
             return false;
         }
     }
@@ -363,14 +374,14 @@ int main(int argc, char** argv) {
         for (int shard = 0; shard < cfg.total_shards; ++shard) {
             fastgann::Shard item;
             item.vectors.path = cfg.data_files[shard];
-            item.vectors.type = cfg.u8 ? fastgann::DataType::Uint8 : fastgann::DataType::Float32;
             item.graph = cfg.graph_files[shard];
             if (!cfg.codebooks.empty()) item.codebook = cfg.codebooks[shard];
             if (!cfg.cache_preloads.empty()) item.cache_rank = cfg.cache_preloads[shard];
             shards.push_back(std::move(item));
         }
-        fastgann::LoadParams params;
+        fastgann::GpuLoadParams params;
         params.codebook = cfg.codebook;
+        params.dtype = cfg.dtype;
         params.placement = cfg.cache != 0.0 ? fastgann::Placement::OutOfCore : fastgann::Placement::InMemory;
         params.cache.cache_gib = cfg.cache < 0.0 ? fastgann::MAX_CACHE : cfg.cache;
         params.cache.miss = cfg.miss == "delayed" ? fastgann::CacheMiss::Delayed : fastgann::CacheMiss::Direct;
@@ -378,7 +389,7 @@ int main(int argc, char** argv) {
                                                                  : fastgann::CacheRankMethod::HopDegreePath;
         params.theta_trace = cfg.theta_trace;
         params.cache_trace = cfg.cache_trace;
-        fastgann::Index index = fastgann::Index::load(shards, params);
+        fastgann::GpuIndex index = fastgann::GpuIndex::load(shards, params);
         if (cfg.degree != 0 && index.degree() != cfg.degree) {
             log_error("The graphs have degree %d, not %d\n", index.degree(), cfg.degree);
             return 1;
@@ -397,7 +408,7 @@ int main(int argc, char** argv) {
             std::vector<uint32_t> ids(nq * topk);
             std::vector<float> dists(nq * topk);
             fastgann::SearchStats stats;
-            const fastgann::SearchParams params{topk, beam, cfg.warmup, cfg.repeat};
+            const fastgann::GpuSearchParams params{topk, beam, cfg.warmup, cfg.repeat};
             index.search(query_vectors.values.data(), nq, params, ids.data(), dists.data(), &stats);
 
             // the search time reported is the slowest shard's; transfers and the merge are listed at debug

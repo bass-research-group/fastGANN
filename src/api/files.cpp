@@ -1,6 +1,7 @@
 // The file helpers of the public API (include/fastgann/fastgann.hpp): reading queries and ground truth, and recall.
 // Host-only.
 
+#include <cuda_fp16.h>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
@@ -41,8 +42,17 @@ Rows<Out> read_vecs(const std::string& path) {
 }
 }  // namespace
 
+DataType vector_file_type(const std::string& path) {
+    if (path.ends_with(".bvecs")) return DataType::Uint8;
+    if (path.ends_with(".hvecs")) return DataType::Float16;
+    if (path.ends_with(".ivecs")) throw std::invalid_argument("Expected base vectors, got an .ivecs file: " + path);
+    return DataType::Float32;
+}
+
 Rows<float> read_vectors(const std::string& path) {
-    if (path.ends_with(".bvecs")) return read_vecs<uint8_t, float>(path);
+    const auto type = vector_file_type(path);
+    if (type == DataType::Uint8) return read_vecs<uint8_t, float>(path);
+    if (type == DataType::Float16) return read_vecs<__half, float>(path);
     return read_vecs<float, float>(path);
 }
 

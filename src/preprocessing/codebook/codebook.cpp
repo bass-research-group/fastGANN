@@ -1,5 +1,5 @@
 // Codebook construction: the RaBitQ, TurboQuant, PQ and OPQ encoders over base vectors, the qbit model, and the params check
-// shared by build_codebook (api/build.cpp) and Index::load (api/index.cu).
+// shared by build_codebook (api/build.cpp) and GpuIndex::load (api/index.cu).
 
 #include "preprocessing/codebook/codebook.hpp"
 
@@ -256,6 +256,7 @@ CodebookParams resolve_codebook(CodebookParams params, size_t dim) {
 std::vector<char> codebook_image(const Vectors& vectors, const CodebookParams& requested) {
     const auto start = std::chrono::steady_clock::now();
     const BaseRows base(vectors);
+    base.check_finite();  // one NaN or infinity spoils the centroid and every code
     const CodebookParams params = resolve_codebook(requested, base.dim());
     const bool ip = params.metric == Metric::InnerProduct;
     std::vector<char> image;

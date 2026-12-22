@@ -1,13 +1,30 @@
 #pragma once
 
+#include <cuda_fp16.h>
 #include <type_traits>
 
 #include "common/utils.cuh"
 
 /*-------------------------------------------- distance --------------------------------------------*/
-/** @brief Four row elements loaded at once: float4 for float rows, uchar4 for uint8 rows. */
+/** @brief Four packed halves per lane. Even compact cache slots are 8-byte aligned (dim % 4 == 0). */
+struct alignas(8) Half4 {
+    __half2 lo, hi;
+};
+
 template <typename R>
-using row4_t = std::conditional_t<std::is_same_v<R, uint8_t>, uchar4, float4>;
+__device__ __forceinline__ float4 load_row4(const R* row, int i) {
+    if constexpr (std::is_same_v<R, __half>) {
+        const Half4 v = reinterpret_cast<const Half4*>(row)[i];
+        const float2 lo = __half22float2(v.lo), hi = __half22float2(v.hi);
+        return make_float4(lo.x, lo.y, hi.x, hi.y);
+    } else if constexpr (std::is_same_v<R, uint8_t>) {
+        const uchar4 v = reinterpret_cast<const uchar4*>(row)[i];
+        return make_float4(v.x, v.y, v.z, v.w);
+    } else {
+        static_assert(std::is_same_v<R, float>);
+        return reinterpret_cast<const float4*>(row)[i];
+    }
+}
 
 /**
  * @brief Squared L2 distance between a float query and a row, on every lane. All 32 lanes of the warp must call it.
@@ -17,19 +34,17 @@ using row4_t = std::conditional_t<std::is_same_v<R, uint8_t>, uchar4, float4>;
  *
  * @param dim vector length, a multiple of 4
  * @param a float query, 16-byte aligned
- * @param b row, 16-byte aligned for float and 4-byte aligned for uint8
+ * @param b row, 16-byte aligned for float, 8-byte for half and 4-byte aligned for uint8
  */
 template <typename R = float>
 __device__ __forceinline__ float warp_l2_distance(int dim, const float *a, const R *b) {
-    static_assert(std::is_same_v<R, float> || std::is_same_v<R, uint8_t>, "rows are float or uint8_t");
     int thread_lane = tidx() & (WARP_SIZE - 1);
     float val = 0.;
     const float4 *a4 = reinterpret_cast<const float4 *>(a);
-    const row4_t<R> *b4 = reinterpret_cast<const row4_t<R> *>(b);
 #pragma unroll 2
     for (int i = thread_lane; i < (dim >> 2); i += WARP_SIZE) {
         const float4 x = a4[i];
-        const row4_t<R> y = b4[i];
+        const float4 y = load_row4(b, i);
         val += (x.x - y.x) * (x.x - y.x);
         val += (x.y - y.y) * (x.y - y.y);
         val += (x.z - y.z) * (x.z - y.z);
@@ -44,15 +59,13 @@ __device__ __forceinline__ float warp_l2_distance(int dim, const float *a, const
  */
 template <typename R = float>
 __device__ __forceinline__ float warp_ip_distance(int dim, const float *a, const R *b) {
-    static_assert(std::is_same_v<R, float> || std::is_same_v<R, uint8_t>, "rows are float or uint8_t");
     int thread_lane = tidx() & (WARP_SIZE - 1);
     float val = 0.;
     const float4 *a4 = reinterpret_cast<const float4 *>(a);
-    const row4_t<R> *b4 = reinterpret_cast<const row4_t<R> *>(b);
 #pragma unroll 2
     for (int i = thread_lane; i < (dim >> 2); i += WARP_SIZE) {
         const float4 x = a4[i];
-        const row4_t<R> y = b4[i];
+        const float4 y = load_row4(b, i);
         val += x.x * y.x;
         val += x.y * y.y;
         val += x.z * y.z;
@@ -77,12 +90,11 @@ __device__ __forceinline__ float warp_distance(int dim, const float *a, const R 
 template <typename R = float>
 __device__ __forceinline__ void warp_distance2(int dim, const float *q, const R *a, const R *b, bool use_ip,
                                                float &da, float &db) {
-    static_assert(std::is_same_v<R, float> || std::is_same_v<R, uint8_t>, "rows are float or uint8_t");
     constexpr int HALF = WARP_SIZE / 2;
     const int lane = tidx() & (WARP_SIZE - 1);
     const int sub = lane & (HALF - 1);
     const float4 *q4 = reinterpret_cast<const float4 *>(q);
-    const row4_t<R> *r4 = reinterpret_cast<const row4_t<R> *>(lane < HALF ? a : b);
+    const R* row = lane < HALF ? a : b;
     const int width = dim >> 2;
     float part[2] = {0., 0.};
     // part k sums the quads warp_distance gives lane sub + k * HALF
@@ -92,7 +104,7 @@ __device__ __forceinline__ void warp_distance2(int dim, const float *q, const R 
         for (int k = 0; k < 2; ++k) {
             if (i + k * HALF >= width) continue;
             const float4 x = q4[i + k * HALF];
-            const row4_t<R> y = r4[i + k * HALF];
+            const float4 y = load_row4(row, i + k * HALF);
             if (use_ip) {
                 part[k] += x.x * y.x; part[k] += x.y * y.y; part[k] += x.z * y.z; part[k] += x.w * y.w;
             } else {

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "quant/query.cuh"
+#include "quant/rotate_query.cuh"
 
 /*-------------------------------------------- estimation scan --------------------------------------------*/
 /**

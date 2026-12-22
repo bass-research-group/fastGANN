@@ -1,5 +1,6 @@
 // One shard's GPU search on its device (QuantizationGraph::gpu_search), with the entry point and the cache
-// rank it builds at load. The search kernels are compiled here (search/kernel_selection.cuh).
+// rank it builds at load. The search kernels are compiled in search/select_resident.cu, select_direct.cu and
+// select_delayed.cu, one file per fetch mode.
 
 #include <algorithm>
 #include <chrono>
@@ -22,14 +23,13 @@
 #include "planner/theta.cuh"
 #include "preprocessing/cache_rank/build_rank.hpp"
 #include "quant/layout.hpp"
-#include "quant/opq_rotate.cuh"
+#include "quant/rotate_query.cuh"
 #include "search/kernel_selection.cuh"
 
 INDEX_T QuantizationGraph::compute_entry() {
     if (entry_point_ == UINT32_MAX) {
         const size_t stride = get_row_offset() * sizeof(float);
-        entry_point_ = is_byte() ? compute_entry_point<uint8_t>(get_data_ptr(), num_nodes_, dim_, stride)
-                                 : compute_entry_point<float>(get_data_ptr(), num_nodes_, dim_, stride);
+        entry_point_ = compute_entry_point(dtype_, get_data_ptr(), num_nodes_, dim_, stride);
     }
     return entry_point_;
 }
@@ -84,14 +84,13 @@ void QuantizationGraph::gpu_search(
     // [2] kernel; the upload picks the code layout, so it comes first. The index stays on the device from the first
     // search on (a cached index keeps its rows on the host)
     gpu_upload();
-    const bool byte_rows = is_byte();
-    const size_t row_bytes = dim_ * (byte_rows ? sizeof(uint8_t) : sizeof(float));
+    const size_t row_bytes = dim_ * element_bytes(dtype_);
     KernelKey key{};
     key.quant = get_quant();
     key.qbits = get_bits();
-    key.code_dims = get_quant() == QUANT_RBQ && !byte_rows ? node_paddim(static_cast<int>(dim_), get_bits()) : 0;
+    key.code_dims = get_quant() == QUANT_RBQ ? node_paddim(static_cast<int>(dim_), get_bits()) : 0;
     key.degree = degree_;
-    key.uint8_rows = byte_rows;
+    key.dtype = dtype_;
     if (delayed) {
         // the exact top K lives in shared memory, and node ids leave the provisional bit free
         if (K < 1 || K > DELAYED_MAX_K || num_nodes_ > DELAYED_PROVISIONAL) {
@@ -99,17 +98,17 @@ void QuantizationGraph::gpu_search(
                                      " and at most 2^30 nodes");
         }
     }
-    const SearchKernel kernel = fetch == FETCH_RESIDENT ? select_kernel<FETCH_RESIDENT>(key)
-                              : fetch == FETCH_DIRECT   ? select_kernel<FETCH_DIRECT>(key)
-                                                        : select_kernel<FETCH_DELAYED>(key);
+    const SearchKernel kernel = fetch == FETCH_RESIDENT ? select_kernel_resident(key)
+                              : fetch == FETCH_DIRECT   ? select_kernel_direct(key)
+                                                        : select_kernel_delayed(key);
     if (kernel == nullptr) {
-        log_error("No %s kernel for quant=%s qbits=%d code_dims=%d degree=%d uint8_rows=%d\n", mode,
-                quant_name(key.quant), key.qbits, key.code_dims, key.degree, key.uint8_rows);
+        log_error("No %s kernel for quant=%s qbits=%d code_dims=%d degree=%d dtype=%s\n", mode,
+                quant_name(key.quant), key.qbits, key.code_dims, degree_, dtype_name(dtype_));
         throw std::runtime_error("Unsupported quantizer, bit width and vector storage combination");
     }
     const char* fetchname = fetch == FETCH_RESIDENT ? "" : delayed ? " (delayed fetch)" : " (direct fetch)";
     log_debug("Kernel: %s%s, quant=%s bits=%d code_dims=%d degree=%d rows=%s %s\n", mode, fetchname,
-             quant_name(key.quant), key.qbits, key.code_dims, key.degree, byte_rows ? "uint8" : "fp32",
+             quant_name(key.quant), key.qbits, key.code_dims, degree_, dtype_name(dtype_),
              packed_ ? "packed" : "split");
     const INDEX_T entry_point = compute_entry();
     log_debug("Entry point: %u\n", entry_point);
@@ -281,7 +280,7 @@ void QuantizationGraph::gpu_search(
     // OPQ's batched query rotation runs in the timed launch, before the search on the same stream
     const auto launch = [&]() {
         if (rotation != nullptr) {
-            opq_rotate_queries<<<opq_rotate_grid(nq, args.dim), opq_rotate_block()>>>(
+            prepare_query_opq<<<prepare_query_opq_grid(nq, args.dim), prepare_query_opq_block()>>>(
                 d_queries.get(), rotation, d_opq_queries.get(), nq, args.dim, static_cast<int>(query_row));
         }
         kernel<<<nq, width, shm_size>>>(args, graph, code, cache);

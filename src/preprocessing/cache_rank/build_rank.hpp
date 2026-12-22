@@ -238,7 +238,7 @@ inline Rule resolve(Rule rule, uint32_t degree) {
 }
 
 /**
- * @brief Return the resolved rule of the public parameters for a graph of this degree; shared by Index::load and
+ * @brief Return the resolved rule of the public parameters for a graph of this degree; shared by GpuIndex::load and
  * build_cache_rank. Throws std::invalid_argument when they are out of range.
  */
 inline Rule resolve(const fastgann::CacheRankParams& params, uint32_t degree) {

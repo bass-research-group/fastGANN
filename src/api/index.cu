@@ -1,4 +1,4 @@
-// The C++ API of include/fastgann/fastgann.hpp for an Index: loading shards (codebooks and cache ranks built when
+// The C++ API of include/fastgann/fastgann.hpp for a GpuIndex: loading shards (codebooks and cache ranks built when
 // not saved), placement on the GPUs, the search over every shard (index/qg.cu) and the merge.
 #include "fastgann/fastgann.hpp"
 
@@ -19,6 +19,7 @@
 #include "common/log.hpp"
 #include "common/types.hpp"
 #include "common/utils.cuh"
+#include "index/entry.hpp"
 #include "index/qg.hpp"
 #include "io/codebook_file.hpp"
 #include "io/graph_file.hpp"
@@ -31,24 +32,71 @@
 namespace fastgann {
 namespace {
 
-/** @brief Build a shard's host index (not yet on a GPU) from its vector file or in-memory vectors of T. */
-template <typename T>
-std::unique_ptr<QuantizationGraph> load_graph(const Shard& shard, const CodebookSource& codebook, size_t n, size_t dim,
-                                              int degree, MetricType metric) {
-    if (!shard.vectors.path.empty()) {
-        return std::make_unique<QuantizationGraph>(n, dim, degree, shard.graph, codebook,
-                                                   VectorFile<T>{shard.vectors.path}, metric);
+// Only the input row is buffered. Stored rows go straight into their final padded slots.
+template <typename In>
+void convert_row(const std::vector<In>& row, void* dst, DataType storage, size_t i) {
+    for (size_t j = 0; j < row.size(); ++j) {
+        const float x = static_cast<float>(row[j]);
+        if (storage == DataType::Float32) {
+            if (!std::isfinite(x))
+                throw std::invalid_argument("Expected a finite value at row " + std::to_string(i) + ", column " +
+                                            std::to_string(j));
+            static_cast<float*>(dst)[j] = x;
+        } else if (storage == DataType::Float16) {
+            if (!std::isfinite(x) || std::abs(x) > 65504.0f)
+                throw std::invalid_argument("Expected a finite value in FP16 range at row " + std::to_string(i) +
+                                            ", column " + std::to_string(j));
+            static_cast<__half*>(dst)[j] = __float2half_rn(x);
+        } else {
+            if (!(x >= 0 && x <= 255 && x == std::trunc(x)))
+                throw std::invalid_argument("Uint8 requires integers in [0,255] at row " + std::to_string(i) +
+                                            ", column " + std::to_string(j));
+            static_cast<uint8_t*>(dst)[j] = static_cast<uint8_t>(x);
+        }
     }
-    return std::make_unique<QuantizationGraph>(n, dim, degree, shard.graph, codebook,
-                                               static_cast<const T*>(shard.vectors.data), metric);
+}
+
+std::unique_ptr<QuantizationGraph> load_graph(const Shard& shard, const CodebookSource& codebook, size_t n,
+                                              size_t dim, int degree, MetricType metric, DataType storage) {
+    const auto input = input_type(shard.vectors);
+    VectorRows rows(shard.vectors, dim);
+    INDEX_T entry = UINT32_MAX;
+    auto load = [&](auto&& source) {
+        return std::make_unique<QuantizationGraph>(n, dim, degree, shard.graph, codebook, metric, storage, entry, source);
+    };
+    // Float input always passes through the row buffer, so NaN and infinity are rejected before they reach a row.
+    if (input == storage && input == DataType::Uint8) return load(rows);
+
+    if (input != storage) {
+        log_info("Converting raw vectors: %s -> %s (%zu -> %zu bytes per vector)\n",
+                 dtype_name(input), dtype_name(storage), dim * element_bytes(input), dim * element_bytes(storage));
+    }
+    if (input == DataType::Float32 && storage == DataType::Float16) {
+        log_warn("FP32 -> FP16 rounds base vectors and may reduce recall\n");
+        // Saved cache ranks depend on the original entry. Only this conversion can change it.
+        entry = compute_entry_point(BaseRows(shard.vectors));
+    }
+    auto convert = [&]<typename In>() {
+        std::vector<In> row(dim);
+        return load([&](size_t i, void* dst) {
+            rows(i, row.data());
+            convert_row(row, dst, storage, i);
+        });
+    };
+    switch (input) {
+        case DataType::Float32: return convert.template operator()<float>();
+        case DataType::Float16: return convert.template operator()<__half>();
+        case DataType::Uint8: return convert.template operator()<uint8_t>();
+        default: throw std::invalid_argument("Invalid input dtype");
+    }
 }
 
 double gib(double bytes) { return bytes / 1073741824.0; }
 
 }  // namespace
 
-/** @brief State of an Index: the shards' indexes and GPUs, the global id offsets and the merge buffers. */
-struct Index::Impl {
+/** @brief State of a GpuIndex: the shards' indexes and GPUs, the global id offsets and the merge buffers. */
+struct GpuIndex::Impl {
     std::vector<std::unique_ptr<QuantizationGraph>> graphs;  // per shard, on its GPU
     std::vector<int> devices;             // per shard
     std::vector<Placement> placements;    // per shard
@@ -68,33 +116,35 @@ struct Index::Impl {
     ~Impl() { drop_merge(gpu_merged); }
 };
 
-Index::Index(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
-Index::Index(Index&&) noexcept = default;
-Index& Index::operator=(Index&&) noexcept = default;
-Index::~Index() = default;
+GpuIndex::GpuIndex(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+GpuIndex::GpuIndex(GpuIndex&&) noexcept = default;
+GpuIndex& GpuIndex::operator=(GpuIndex&&) noexcept = default;
+GpuIndex::~GpuIndex() = default;
 
 // Public API below: see fastgann.hpp.
-Index Index::load(const Vectors& vectors, const std::string& graph, const std::string& codebook,
-                  const LoadParams& params) {
+GpuIndex GpuIndex::load(const Vectors& vectors, const std::string& graph, const std::string& codebook,
+                  const GpuLoadParams& params) {
     return load(std::vector<Shard>{Shard{vectors, graph, codebook, {}}}, params);
 }
 
-Index Index::load(const std::vector<Shard>& shards, const LoadParams& params) {
+GpuIndex GpuIndex::load(const std::vector<Shard>& shards, const GpuLoadParams& params) {
     if (shards.empty()) throw std::invalid_argument("No shards to load");
     auto impl = std::make_unique<Impl>();
     Impl& x = *impl;
     const size_t count = shards.size();
-    const DataType type = shards[0].vectors.type;
+    const DataType type = input_type(shards[0].vectors);
+    const DataType storage = params.dtype == DataType::Auto ? type : params.dtype;
+    element_bytes(storage);  // validate even if the vectors come from a pointer
 
     // [1] shapes, degree and metric, the same for every shard; a shard's ids follow the shards before it
     std::vector<size_t> sizes(count);
     for (size_t s = 0; s < count; ++s) {
         const Shard& shard = shards[s];
         const Vectors& v = shard.vectors;
-        if (v.type != type) throw std::invalid_argument("Every shard needs the same data type");
+        if (input_type(v) != type) throw std::invalid_argument("Every shard needs the same data type");
         if (v.path.empty() == (v.data == nullptr)) throw std::invalid_argument("Give a vectors path or data, not both");
         size_t n = v.n, dim = v.dim;
-        if (!v.path.empty()) file_shape(v.path, type == DataType::Uint8 ? 1 : 4, n, dim);
+        if (!v.path.empty()) file_shape(v.path, element_bytes(type), n, dim);
         if (n == 0 || dim == 0) throw std::invalid_argument("Empty base vectors");
         const LogPrefix tag(count > 1 ? "[shard " + std::to_string(s) + "] " : std::string());
         log_info("Loading data: n=%zu, dim=%zu\n", n, dim);
@@ -143,7 +193,7 @@ Index Index::load(const std::vector<Shard>& shards, const LoadParams& params) {
         try {
             images[s] = codebook_image(shards[s].vectors, params.codebook);
         } catch (const std::exception& e) {
-            throw std::runtime_error(x.tag(s) + "Index load failed: " + e.what());
+            throw std::runtime_error(x.tag(s) + "GpuIndex load failed: " + e.what());
         }
     }
     x.placements.assign(count, Placement::InMemory);
@@ -155,9 +205,7 @@ Index Index::load(const std::vector<Shard>& shards, const LoadParams& params) {
             const Shard& shard = shards[s];
             const CodebookSource codebook = shard.codebook.empty() ? CodebookSource(images[s], "the built codebook")
                                                                    : CodebookSource(shard.codebook);
-            auto graph = type == DataType::Uint8
-                ? load_graph<uint8_t>(shard, codebook, sizes[s], x.dim, x.degree, x.metric)
-                : load_graph<float>(shard, codebook, sizes[s], x.dim, x.degree, x.metric);
+            auto graph = load_graph(shard, codebook, sizes[s], x.dim, x.degree, x.metric, storage);
             std::vector<char>().swap(images[s]);
             graph->theta_trace = params.theta_trace;
             graph->cache_trace = params.cache_trace;
@@ -191,7 +239,7 @@ Index Index::load(const std::vector<Shard>& shards, const LoadParams& params) {
         }
     }
     for (size_t s = 0; s < count; ++s) {
-        if (!errors[s].empty()) throw std::runtime_error(x.tag(s) + "Index load failed: " + errors[s]);
+        if (!errors[s].empty()) throw std::runtime_error(x.tag(s) + "GpuIndex load failed: " + errors[s]);
     }
     // an out-of-core shard without a saved rank builds it now, one shard at a time so each uses every thread
     for (size_t s = 0; s < count; ++s) {
@@ -200,7 +248,7 @@ Index Index::load(const std::vector<Shard>& shards, const LoadParams& params) {
         try {
             x.graphs[s]->build_cache_order();
         } catch (const std::exception& e) {
-            throw std::runtime_error(x.tag(s) + "Index load failed: " + e.what());
+            throw std::runtime_error(x.tag(s) + "GpuIndex load failed: " + e.what());
         }
     }
 
@@ -216,10 +264,10 @@ Index Index::load(const std::vector<Shard>& shards, const LoadParams& params) {
         log_info("Merge: CPU (%zu shards on %zu GPUs; the GPU merge needs shard i on GPU i)\n", count, distinct.size());
     }
     x.plans.resize(count);
-    return Index(std::move(impl));
+    return GpuIndex(std::move(impl));
 }
 
-void Index::search(const float* queries, size_t nq, const SearchParams& params, uint32_t* ids, float* dists,
+void GpuIndex::search(const float* queries, size_t nq, const GpuSearchParams& params, uint32_t* ids, float* dists,
                    SearchStats* stats) {
     Impl& x = *impl_;
     const int k = params.k;
@@ -288,11 +336,11 @@ void Index::search(const float* queries, size_t nq, const SearchParams& params, 
         std::copy(x.merged.dist.begin(), x.merged.dist.end(), dists);
     }
     if (stats) {
+        *stats = SearchStats{};  // also clears the CPU fields of a reused SearchStats
         stats->merge_seconds = merge_seconds;
         stats->query_copy.assign(count, 0);
         stats->shard_seconds.assign(count, 0);
         stats->result_copy.assign(count, 0);
-        stats->seconds = 0;
         for (size_t s = 0; s < count; ++s) {
             stats->query_copy[s] = elapsed[s * TIMER_COUNT + TIMER_QUERY_TRANSFER];
             stats->shard_seconds[s] = elapsed[s * TIMER_COUNT + TIMER_SEARCH];
@@ -306,12 +354,12 @@ void Index::search(const float* queries, size_t nq, const SearchParams& params, 
     }
 }
 
-size_t Index::size() const { return impl_->total; }
-size_t Index::dim() const { return impl_->dim; }
-int Index::degree() const { return impl_->degree; }
-bool Index::inner_product() const { return impl_->metric == METRIC_IP; }
-size_t Index::shards() const { return impl_->graphs.size(); }
-Placement Index::placement(size_t shard) const { return impl_->placements.at(shard); }
+size_t GpuIndex::size() const { return impl_->total; }
+size_t GpuIndex::dim() const { return impl_->dim; }
+int GpuIndex::degree() const { return impl_->degree; }
+bool GpuIndex::inner_product() const { return impl_->metric == METRIC_IP; }
+size_t GpuIndex::shards() const { return impl_->graphs.size(); }
+Placement GpuIndex::placement(size_t shard) const { return impl_->placements.at(shard); }
 
 void set_log_level(LogLevel level) { log_level() = level; }
 

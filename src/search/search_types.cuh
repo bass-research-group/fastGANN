@@ -4,7 +4,7 @@
 
 #include "common/utils.cuh"
 #include "beam/dispatch.cuh"
-#include "quant/query.cuh"
+#include "quant/rotate_query.cuh"
 #include "planner/search_config.cuh"
 
 /*-------------------------------------------- kernel arguments --------------------------------------------*/

@@ -17,7 +17,7 @@
  * Sums run in double over fixed row chunks, added in chunk order, so the choice does not depend on the thread count;
  * float sums lose enough precision over large bases to pick a different node.
  *
- * @tparam T raw-vector element at the start of each row, float or uint8_t
+ * @tparam T raw-vector element at the start of each row, float, __half or uint8_t
  * @param first the first row
  * @param stride bytes from one row to the next
  */
@@ -35,7 +35,7 @@ inline INDEX_T compute_entry_point(const void *first, size_t num_points, size_t 
         const size_t end = std::min(num_points, (c + 1) * CHUNK);
         for (size_t i = c * CHUNK; i < end; ++i) {
             const T *r = row(i);
-            for (size_t d = 0; d < dim; ++d) sum[d] += static_cast<double>(r[d]);
+            for (size_t d = 0; d < dim; ++d) sum[d] += static_cast<double>(static_cast<float>(r[d]));
         }
     }
     std::vector<double> centroid(dim, 0.0);
@@ -53,7 +53,7 @@ inline INDEX_T compute_entry_point(const void *first, size_t num_points, size_t 
             const T *r = row(i);
             double dist = 0.0;
             for (size_t d = 0; d < dim; ++d) {
-                const double diff = static_cast<double>(r[d]) - centroid[d];
+                const double diff = static_cast<double>(static_cast<float>(r[d])) - centroid[d];
                 dist += diff * diff;
             }
             if (dist < best_dist[c]) {
@@ -69,8 +69,17 @@ inline INDEX_T compute_entry_point(const void *first, size_t num_points, size_t 
     return best[win];
 }
 
-/** @brief The search entry point of base vectors given by path or host data, computed as a search computes it. */
+inline INDEX_T compute_entry_point(fastgann::DataType type, const void* first, size_t n, size_t dim, size_t stride) {
+    using fastgann::DataType;
+    switch (type) {
+        case DataType::Float16: return compute_entry_point<__half>(first, n, dim, stride);
+        case DataType::Uint8: return compute_entry_point<uint8_t>(first, n, dim, stride);
+        case DataType::Float32: return compute_entry_point<float>(first, n, dim, stride);
+        default: throw std::invalid_argument("Invalid entry point dtype");
+    }
+}
+
+/** @brief The search entry point of base vectors given by path or host data. */
 inline INDEX_T compute_entry_point(const BaseRows& base) {
-    return base.bytes() ? compute_entry_point<uint8_t>(base.raw(0), base.count(), base.dim(), base.stride())
-                        : compute_entry_point<float>(base.raw(0), base.count(), base.dim(), base.stride());
+    return compute_entry_point(base.type(), base.raw(0), base.count(), base.dim(), base.stride());
 }
