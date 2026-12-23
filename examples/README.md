@@ -76,11 +76,11 @@ inline fastgann::CacheRankParams cache_rank_params() {
 }
 ```
 
-[`python/sift_files.py`](python/sift_files.py) sets the same values under the same names described in [Parameters](../README.md#-parameters).
+[`python/sift_files.py`](python/sift_files.py) sets the same values under the same names described in the [parameter reference](../docs/parameters.md).
 
-To reuse a graph built elsewhere, put it at `sift/sift.deg32.graph`. The file starts with a `uint32` node count and `uint32` degree, followed by node count × degree `uint32` neighbor IDs. Refer to [Building and converting graphs](../third_party/GRAPHS.md) on how to build and convert DiskANN and CAGRA graphs.
+To reuse a graph built elsewhere, put it at `sift/sift.deg32.graph`. The file starts with a `uint32` node count and `uint32` degree, followed by node count × degree `uint32` neighbor IDs. Refer to [Building and converting graphs](../docs/graphs.md) on how to build and convert DiskANN and CAGRA graphs.
 
-With `bits = 0`, fastGANN automatically selects the best bit length for the current dataset, which is 4 bit for SIFT1M. `PQ` and `OPQ` have no automatic choice: set both `bits` and `subspaces`, for example 8 and 32 for SIFT1M. To build a codebook on every load, leave `shard.codebook` empty in step 4 and set `load_params.codebook` to your `CodebookParams`.
+With `bits = 0`, RaBitQ picks the bits from the dimension: 4 below 207 dimensions, 2 below 827, else 1. SIFT1M gets 4. TurboQuant takes 4. `PQ` and `OPQ` have no automatic choice: set both `bits` and `subspaces`, for example 8 and 32 for SIFT1M. To build a codebook on every GPU load, leave `shard.codebook` empty in step 4 (in Python, pass `""`) and set `load_params.codebook` to your `CodebookParams`. The CPU search always needs the saved codebook.
 
 The rank determines which nodes' raw vectors and adjacency lists go into the GPU cache first. The rest stay in host memory. Only an out-of-core search uses it.
 
@@ -100,7 +100,7 @@ For out-of-core search, also build the cache rank.
 python3 python/build.py out-of-core  # Python
 ```
 
-For each file, the program prints its path and build time, or that it reused it.
+For each file, the program prints its path and build time, or that it reused it. A file is reused whenever its path exists, and the names record only some settings, such as the degree and the bits. After changing `ef` or `iterations`, delete the graph and its cache rank so both are rebuilt. An old rank can still pass the checks at the first search, because the graph's size and degree are unchanged. After changing only the cache rank parameters, delete just the cache rank.
 
 ### 4. Search the index
 
@@ -127,13 +127,13 @@ Use the CPU search command to search on CPU cores instead of the GPU.
 python3 python/search.py cpu  # Python
 ```
 
-The CPU example loads the same graph and codebook into a `CpuIndex` and searches with all CPU threads. It runs fastest on a CPU with AVX-512 and VNNI, and needs an L2 RaBitQ codebook with 1, 2 or 4 bits, such as the default. See the [CPU search guide](../tools/CPU_SEARCH.md) for per-edge codes and pruning.
+The CPU example loads the same graph and codebook into a `CpuIndex` and searches with all CPU threads. It runs fastest on a CPU with AVX-512 BW and VNNI, and needs an L2 RaBitQ codebook with 1, 2 or 4 bits whose code fills whole 64-byte lines. For SIFT1M's 128 dimensions, only 4 bits fit, which is the default. See the [CPU search guide](../docs/cpu-search.md) for per-edge codes and pruning.
 
 The program prints the files it loads, the actual placement (GPU only) and one line per beam, such as `beam  100  recall 95.24%  1059672 QPS`. Each run writes `sift/sift.csv` with the columns `k,beam,recall,qps`.
 
-All queries go to the GPU, or to the CPU threads, as one batch. `ids` and `dists` hold each query's `k` results, nearest first. The codebook sets the metric. With `InnerProduct`, distances come back negated so smaller values mean nearer neighbors for both metrics. Use `Float32` for a `.fvecs` base or `Uint8` for a `.bvecs` base. Queries are floats in both cases, and `read_vectors` converts `.bvecs` queries to floats. Keep the base vectors, graph and codebook in the same node order.
+All queries go to the GPU, or to the CPU threads, as one batch. `ids` and `dists` hold each query's `k` results, nearest first. The codebook sets the metric. With `InnerProduct`, distances come back negated so smaller values mean nearer neighbors for both metrics. Use `Float32` for a `.fvecs` base, `Float16` for a `.hvecs` base or `Uint8` for a `.bvecs` base. Queries are floats in both cases, and `read_vectors` converts `.bvecs` queries to floats. Keep the base vectors, graph and codebook in the same node order.
 
-In Python, `fastgann.Vectors(data=array)` takes the base type and dimensions from a two-dimensional C-contiguous NumPy array of `float32` or `uint8`. Pass queries as a two-dimensional C-contiguous `float32` array with one column per dimension. `index.search` returns `(ids, dists, stats)`. The two result arrays have shape `(nq, k)`, with `uint32` IDs and `float32` distances. A wrong input dtype or shape raises `ValueError`.
+In Python, `fastgann.Vectors(data=array)` takes the base type and dimensions from a two-dimensional C-contiguous NumPy array of `float32`, `float16` or `uint8`. Pass queries as a two-dimensional C-contiguous `float32` array with one column per dimension. `index.search` returns `(ids, dists, stats)`. The two result arrays have shape `(nq, k)`, with `uint32` IDs and `float32` distances. A wrong input dtype or shape raises `ValueError`.
 
 ### 5. Plot recall against QPS, optional (`plot.py`)
 

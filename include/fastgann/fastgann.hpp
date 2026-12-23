@@ -251,8 +251,9 @@ public:
      * Every shard needs the same data type, dimension, graph degree and metric, and all shards together
      * at most 2^32 - 1 nodes. A shard without a saved codebook gets one built under params.codebook, one shard at a
      * time, before the shards load in parallel; each one goes out-of-core when params.placement asks for it
-     * or its raw vectors and codes exceed its GPU's free memory, and then reads its cache_rank or, without one, builds
-     * the rank. The index is on the GPUs when load returns; an out-of-core shard fills its cache at the first search.
+     * or its raw vectors and codes exceed its GPU's free memory, and then builds the rank unless it has a saved
+     * cache_rank. The index is on the GPUs when load returns; an out-of-core shard reads a saved rank and fills its
+     * cache at the first search.
      *
      * @param shards the shards, in global id order
      * @throws std::invalid_argument on inconsistent shards or parameters, std::runtime_error on a file, CUDA or
@@ -389,9 +390,9 @@ void build_codebook(const Vectors& vectors, const std::string& path, const Codeb
  * @brief Build the cache rank of a graph and save it, so out-of-core loads read it rather than build it.
  *
  * The file records the method, the rule and the graph's shape and file size, and for HopDegreePath the entry point,
- * which comes from the base vectors as at search; a load throws when any of them differ from the graph, the entry
- * point or GpuLoadParams::cache.rank. The file is written under a temporary name and renamed, so a failed build leaves
- * no partial rank.
+ * which comes from the base vectors as at search. The rank is read and checked at the first search of an out-of-core
+ * load, which throws when any of them differ from the graph, the entry point or GpuLoadParams::cache.rank. The file is
+ * written under a temporary name and renamed, so a failed build leaves no partial rank.
  *
  * @param vectors the base vectors the graph was built on, in its id order; read for HopDegreePath only
  * @param graph fixed-degree graph file, as in Shard::graph

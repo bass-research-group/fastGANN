@@ -5,14 +5,14 @@ fastGANN can build a graph for you, or convert an existing graph into the format
 | Graph | Build it: `build_graph` | Convert an existing file: `convert_graph` |
 |---|---|---|
 | [SymphonyQG](https://github.com/gouyt13/SymphonyQG) | yes, the default | not needed |
-| [DiskANN](https://github.com/microsoft/DiskANN/tree/cpp_main) (Vamana) | yes | yes, its in-memory graph |
+| [DiskANN](https://github.com/microsoft/DiskANN/tree/cpp_main) (Vamana) | yes, if compiled in (needs Boost) | yes, its in-memory graph |
 | [CAGRA](https://github.com/rapidsai/cuvs) (cuVS) | yes, on the GPU, if compiled in | yes, an index saved by cuVS or a `.npy` graph |
 
-All give a `.graph` file. The rest of the [pipeline](../README.md#-the-pipeline), codebook, cache rank, load and search, is the same for every graph.
+All give a `.graph` file. The rest of the [API](../README.md#-the-api), codebook, cache rank, load and search, is the same for every graph.
 
 ## Setup
 
-The builders are submodules, compiled with fastGANN:
+The builders are submodules, compiled with fastGANN. fastGANN always needs the SymphonyQG submodule. DiskANN and cuVS are needed only for their builders.
 
 ```bash
 git submodule update --init
@@ -79,7 +79,7 @@ SymphonyQG takes vectors of 33 to 2048 dimensions. DiskANN and CAGRA have no suc
 
 ### Where the file comes from
 
-DiskANN's `build_memory_index`, from its C++ branch [`cpp_main`](https://github.com/microsoft/DiskANN/tree/cpp_main). Build DiskANN as its README describes, then:
+DiskANN's `build_memory_index`, from its C++ branch [`cpp_main`](https://github.com/microsoft/DiskANN/tree/cpp_main). Build DiskANN as its README describes, then run these from its `build` folder:
 
 ```bash
 ./apps/utils/fvecs_to_bin float sift_base.fvecs sift_base.fbin
@@ -126,8 +126,10 @@ Either of two files from [cuVS](https://github.com/rapidsai/cuvs), here in Pytho
 
 ```python
 from cuvs.neighbors import cagra
+import fastgann
 import numpy as np
 
+vectors = fastgann.read_vectors("sift/sift_base.fvecs")
 params = cagra.IndexParams(metric="sqeuclidean", intermediate_graph_degree=128, graph_degree=32, build_algo="nn_descent")
 index = cagra.build(params, vectors)
 
@@ -166,18 +168,19 @@ The converter rejects an index with source IDs, because its rows are no longer i
 - **The same row order.** Node `i` must be row `i` of the base vectors you load with.
 - **Valid IDs.** Every neighbor ID must be below the node count.
 
-An optional last argument, `degree`, sets the neighbor IDs per node in the output. By default it is the largest neighbor count in the input. Pass 32 for a DiskANN graph built with `-R 32`, so the search always uses its faster degree-32 kernel. Nodes with fewer neighbors are filled up to the degree.
+An optional last argument, `degree`, sets the neighbor IDs per node in the output. By default it is the largest neighbor count in the input. Pass 32 for a DiskANN graph built with `-R 32`, so the search always uses its faster degree-32 kernel. It must be at least 2, and at least the largest neighbor count in the input. Nodes with fewer neighbors are filled up to the degree.
 
 ## Search it
 
 Use the new file in place of any other graph:
 
 ```python
-index = fastgann.GpuIndex.load(base, "sift/sift.diskann.graph", "sift/sift.rabitq4.l2.codebook")
+queries = fastgann.read_vectors("sift/sift_query.fvecs")
+index = fastgann.GpuIndex.load(base, "my.graph", "sift/sift.rabitq4.l2.codebook")  # or "" to build one
 ids, dists, stats = index.search(queries, fastgann.GpuSearchParams(k=10, beam=64))
 ```
 
-A codebook depends only on the base vectors, so every graph of a dataset can share it. A [cache rank](../tools/CACHE_RANK.md) depends on the graph, so build one for each.
+A codebook depends only on the base vectors, so every graph of a dataset can share it. A [cache rank](cache-rank.md) depends on the graph, so build one for each.
 
 ## The `.graph` format
 

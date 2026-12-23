@@ -119,7 +119,7 @@ void build_graph(const Vectors& vectors, const std::string& path, GraphBuilder b
             built = "DiskANN degree " + std::to_string(params.degree) + ", ef " + std::to_string(params.ef);
             break;
 #else
-            throw std::runtime_error("fastGANN was compiled without DiskANN; see third_party/GRAPHS.md");
+            throw std::runtime_error("fastGANN was compiled without DiskANN; see docs/graphs.md");
 #endif
         case GraphBuilder::CAGRA:
 #ifdef FASTGANN_CAGRA
@@ -128,7 +128,7 @@ void build_graph(const Vectors& vectors, const std::string& path, GraphBuilder b
                     std::to_string(params.intermediate_degree);
             break;
 #else
-            throw std::runtime_error("fastGANN was compiled without CAGRA; see third_party/GRAPHS.md");
+            throw std::runtime_error("fastGANN was compiled without CAGRA; see docs/graphs.md");
 #endif
         default: throw std::invalid_argument("Unknown graph builder");
     }
