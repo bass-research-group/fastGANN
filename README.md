@@ -66,8 +66,8 @@ cd examples
 Run the C++ example after compiling.
 
 ```bash
-../build/examples/build   # build or reuse the graph and codebook; add out-of-core to build the cache rank too
-../build/examples/search  # search at 9 beam sizes and write sift/sift.csv (add out-of-core after building with out-of-core)
+../build/examples/build   # build the index in sift/index, or reuse its files
+../build/examples/search  # search at 9 beam sizes and write sift/sift.csv
 ```
 
 Run the Python example after installing the package.
@@ -77,11 +77,13 @@ python3 python/build.py
 python3 python/search.py
 ```
 
-To search on the CPU instead, add `cpu` to either search command. It uses the same graph and codebook, and runs fastest on a CPU with AVX-512 and VNNI. See the [CPU search guide](docs/cpu-search.md).
+Both programs take a [config file](#-configuration), `../configs/fastgann-gpu.config` by default. To search out-of-core, set `placement = "out_of_core"` in a copy of the GPU config and pass the copy to both. To search on the CPU, pass `../configs/fastgann-cpu.config` to the search. It reuses the GPU index, and runs fastest on a CPU with AVX-512 and VNNI. See the [CPU search guide](docs/cpu-search.md).
 
 ```bash
-../build/examples/search cpu   # C++
-python3 python/search.py cpu   # Python
+sed 's/^placement = .*/placement = "out_of_core"/' ../configs/fastgann-gpu.config > ooc.config
+python3 python/build.py ooc.config
+python3 python/search.py ooc.config
+python3 python/search.py ../configs/fastgann-cpu.config
 ```
 
 Optionally, plot recall against QPS and save the curve to `sift/sift.png`. This needs matplotlib.
@@ -92,52 +94,77 @@ python3 plot.py
 
 ## 🧭 The API
 
-Every search needs base vectors, a graph and quantized codes. The codes come from a codebook, or from an edge index for the CPU search with per-edge codes.
+A basic search calls these five functions in order: read a config, build the index, load it, search it and report the results.
 
-| Search on | Build once | Load and search |
-|---|---|---|
-| GPU | `build_graph`, `build_codebook` (optional) | `GpuIndex::load`, `index.search` |
-| CPU, per-node codes | `build_graph`, `build_codebook` | `CpuIndex::load_node`, `index.search` |
-| CPU, per-edge codes | `build_graph`, `build_edge_index` | `CpuIndex::load_edge`, `index.search` |
-
-`build_graph` uses SymphonyQG's or DiskANN's builder on the CPU, or cuVS's CAGRA on the GPU. `convert_graph` reads a DiskANN or CAGRA graph you already have. See the [graph guide](docs/graphs.md). The CPU search with per-node codes takes RaBitQ codebooks for L2 with 1, 2 or 4 bits; see the [CPU search guide](docs/cpu-search.md).
-
-The GPU load can build the codebook for you: pass an empty codebook path. An out-of-core shard also needs a cache rank, which picks the nodes its GPU cache holds ([guide](docs/cache-rank.md)). The load builds it too when you pass none. To skip that work on later loads, save them with `build_codebook` and `build_cache_rank`. Pass the codebook path to the load. Pass the cache rank in `Shard::cache_rank`, and load the list of shards.
-
-To measure recall, read the queries and ground truth with `read_vectors` and `read_groundtruth`, and call `recall`.
-
-A fixed-degree graph file starts with a `uint32` node count and a `uint32` degree, followed by node count × degree `uint32` neighbor IDs, with `0xFFFFFFFF` filling the rows of nodes with fewer neighbors. Keep the graph, base vectors and codebook in the same node order.
-
-### Choose the raw vector precision
-
-By default, the index keeps the input dtype. For a smaller index, load an existing FP32 dataset into FP16 storage.
+| Function | What it does |
+|---|---|
+| `load_params(path)` | Read a config file. `Params()` gives the defaults without one. |
+| `build_index(base, dir, params)` | Build the graph and codes in a folder, reusing the files that still match. |
+| `load(dir, params)` | Load the index on the GPU or the CPU, as `params.index.device` says. |
+| `index.search(queries, params.search)` | Find the `k` nearest base vectors of each query. |
+| `report(ids, stats, groundtruth)` | Print recall, search time and throughput. |
 
 ```python
 import fastgann as fg
 
-base = fg.Vectors("base.fvecs")
-params = fg.GpuLoadParams(dtype=fg.DataType.Float16)
-index = fg.GpuIndex.load(base, "base.graph", "base.codebook", params)
+params = fg.load_params("configs/fastgann-gpu.config")
+fg.build_index("examples/sift/sift_base.fvecs", "examples/sift/index", params)  # reuses the example's files
+
+index = fg.load("examples/sift/index", params)
+queries = fg.read_vectors("examples/sift/sift_query.fvecs")
+ids, dists, stats = index.search(queries, params.search)
+fg.report(ids, stats, fg.read_groundtruth("examples/sift/sift_groundtruth.ivecs"))
 ```
 
-The C++ equivalent is `params.dtype = fastgann::DataType::Float16`. Conversion runs once at load time, one row at a time. The graph, codebook and cache rank can be reused. Unsaved codebooks and the graph entry point use the original values. Queries, distance accumulation and returned distances stay FP32. FP16 halves the raw vector payload, but rounding can change traversal and recall. Use FP32 when small score differences matter.
+On one H200, `report` prints:
 
-`Vectors.type` describes the source. File paths infer `.fvecs` (FP32), `.hvecs` (IEEE binary16) and `.bvecs` (UINT8). Each row starts with an int32 dimension followed by that many elements. Python also accepts C-contiguous two-dimensional NumPy arrays of these types. For C++ pointers set `Vectors::type` to match the actual buffer. Its default, `Auto`, means FP32 for a pointer. All shards must share the input type.
+```text
+Queries       10000
+Top-k         10
+Recall@10     98.23%
+Search time   5.578 ms, 1792910 QPS
+End to end    6.095 ms, 1640632 QPS (with copies and merge)
+```
 
-FP32 to FP16 conversion requires finite values in [−65504, 65504]. Conversion to UINT8 requires integer values in [0, 255]. UINT8 values are exact in either floating-point format. For conversion details, enable info logging with `fg.set_log_level(fg.LogLevel.info)`.
+Run it from the repository root. It reuses the index that the SIFT1M example built in `examples/sift/index`. The index folder records where the base file is, and `load` reads the vectors from there, so keep that file in place.
 
-## 🔧 Parameters
+In C++, include `<fastgann/fastgann.hpp>` and call the same functions in the `fastgann` namespace. `index.search` writes the results into `ids` and `dists` arrays you allocate; [examples/cpp](examples/cpp) shows the whole workflow. The [API reference](docs/api.md) covers the rest: building or loading each file on its own, other graph builders and quantizers, and searching several GPUs.
 
-Every parameter has a default that works, except the PQ and OPQ settings below. The GPU search also adjusts itself while it runs. The one you choose is `beam`: a wider beam gives higher recall and a slower search. `k` sets how many results each query returns, up to `beam`.
+### Choose the raw vector precision
 
-A few options change what you build:
+The GPU search keeps the base vectors in the type of the base file, such as FP32 for `.fvecs`. To store FP32 vectors as FP16 instead, which halves their memory, set `dtype` before you load the index, and `load` converts them for you:
 
-- **Graph builder.** `build_graph` uses SymphonyQG by default. It also takes DiskANN or CAGRA.
-- **Quantizer.** RaBitQ is the default, and it picks its bits from the dimension. TurboQuant needs no settings either, but it needs more than 64 dimensions. PQ and OPQ need `bits` and `subspaces`.
-- **Raw vector precision.** The index keeps the input type. FP16 storage halves the raw vectors; see above.
-- **Placement.** A shard loads into GPU memory. When it does not fit, it loads out-of-core on its own. Out-of-core search needs a dimension that is a multiple of 4.
+```python
+params.index.dtype = fg.DataType.Float16  # or dtype = "float16" in [index]
+index = fg.load("examples/sift/index", params)
+```
 
-[fastgann.config](fastgann.config) lists the default configuration, which is also the recommended one. Every field is described in the [parameter reference](docs/parameters.md).
+The index folder stays the same, so nothing is rebuilt. Queries and distances stay FP32. FP16 rounding can lower recall slightly.
+
+## 🔧 Configuration
+
+[configs/](configs) holds the default and recommended configurations.
+
+| File | Searches |
+|---|---|
+| `fastgann-gpu.config` | on the GPU. It lists every GPU field with its default. With `placement = "out_of_core"`, the raw vectors and graph stay in host memory behind a GPU cache. |
+| `fastgann-cpu.config` | on the CPU, with one RaBitQ code per vector |
+
+Read one with `load_params`. To change a setting, edit it in a copy of the file, or change the field in code after loading. Fields the file leaves out keep their defaults.
+
+```python
+params = fg.load_params("configs/fastgann-gpu.config")
+params.search.k = 10                               # results per query, at most beam
+params.search.beam = 64                            # wider: higher recall, slower search
+params.index.device = fg.Device.GPU                # or CPU
+params.index.placement = fg.Placement.InMemory     # or OutOfCore; an index too big for GPU memory goes out-of-core anyway
+params.index.dtype = fg.DataType.Auto              # the base file's type, or Float16 (half the memory of FP32 input)
+params.codebook.quantizer = fg.Quantizer.RaBitQ    # bits from the dimension; or TurboQuant (over 64 dimensions),
+                                                   # PQ or OPQ (set bits and subspaces)
+params.graph.builder = fg.GraphBuilder.SymphonyQG  # or DiskANN, CAGRA
+```
+
+The [parameter reference](docs/parameters.md) provides more details about every field and the config file format.
 
 ## 📦 Use fastGANN in your own project
 

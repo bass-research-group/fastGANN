@@ -34,6 +34,8 @@ It needs CMake 4, and internet access for the first build. You don't need it to 
 
 ## Build a graph
 
+`build_index` builds a graph with `params.graph`. To pick the builder, set `builder` in `[graph]` of a config file, such as `builder = "diskann"`, or `params.graph.builder` in code. `build_graph` builds a graph file on its own, with the same settings.
+
 ### C++
 
 ```cpp
@@ -43,12 +45,13 @@ fastgann::Vectors base;
 base.path = "sift/sift_base.fvecs";
 
 fastgann::GraphParams params;
+params.builder = fastgann::GraphBuilder::DiskANN;
 params.degree = 32;
 params.ef = 200;
-fastgann::build_graph(base, "sift/sift.diskann.graph", fastgann::GraphBuilder::DiskANN, params);
+fastgann::build_graph(base, "sift/sift.diskann.graph", params);
 ```
 
-The builder is `SymphonyQG`, `DiskANN` or `CAGRA`. Without one, `build_graph` builds SymphonyQG's graph. Without `params`, it takes the defaults below.
+The builder is `SymphonyQG` (the default), `DiskANN` or `CAGRA`. Without `params`, `build_graph` takes the defaults below.
 
 ### Python
 
@@ -56,11 +59,11 @@ The builder is `SymphonyQG`, `DiskANN` or `CAGRA`. Without one, `build_graph` bu
 import fastgann
 
 base = fastgann.Vectors(path="sift/sift_base.fvecs")     # or fastgann.Vectors(data=array)
-params = fastgann.GraphParams(degree=32, ef=200)
-fastgann.build_graph(base, "sift/sift.diskann.graph", "diskann", params)
+params = fastgann.GraphParams(builder=fastgann.GraphBuilder.DiskANN, degree=32, ef=200)
+fastgann.build_graph(base, "sift/sift.diskann.graph", params)
 ```
 
-The names are `"symphonyqg"`, `"diskann"` and `"cagra"`.
+In a config file, the names are `"symphonyqg"`, `"diskann"` and `"cagra"`.
 
 ### Parameters
 
@@ -172,15 +175,17 @@ An optional last argument, `degree`, sets the neighbor IDs per node in the outpu
 
 ## Search it
 
-Use the new file in place of any other graph:
+Load the new file with `load_from_files`, in place of any other graph. Run this from `examples/`, with `my.graph` in that folder:
 
 ```python
+params = fastgann.load_params("../configs/fastgann-gpu.config")
+base = fastgann.Vectors("sift/sift_base.fvecs")
 queries = fastgann.read_vectors("sift/sift_query.fvecs")
-index = fastgann.GpuIndex.load(base, "my.graph", "sift/sift.rabitq4.l2.codebook")  # or "" to build one
-ids, dists, stats = index.search(queries, fastgann.GpuSearchParams(k=10, beam=64))
+index = fastgann.load_from_files(base, "my.graph", "", params)  # "" builds the codebook at load
+ids, dists, stats = index.search(queries, params.search)
 ```
 
-A codebook depends only on the base vectors, so every graph of a dataset can share it. A [cache rank](cache-rank.md) depends on the graph, so build one for each.
+A per-node codebook depends only on the base vectors, so every graph built from them, in the same row order, can share it. Per-edge codes and a [cache rank](cache-rank.md) depend on the graph, so rebuild them for each graph.
 
 ## The `.graph` format
 
