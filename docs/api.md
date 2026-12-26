@@ -60,7 +60,7 @@ result = fastgann.report(ids, stats, groundtruth)
 fastgann::Report result = fastgann::report(ids.data(), nq, k, stats, &groundtruth);
 ```
 
-`report` prints the number of queries, `k`, the recall when ground truth is given, the search time and the throughput, and returns them. Python returns a dict with `queries`, `k`, `recall` (`None` without ground truth), `seconds`, `qps`, `end_to_end_seconds` and `end_to_end_qps`. C++ returns a `Report` with the same fields; its `recall` is -1 without ground truth.
+`report` prints the number of queries, `k`, the beam, the recall when ground truth is given, the search time and the throughput, and returns them. Python returns a dict with `queries`, `k`, `beam`, `recall` (`None` without ground truth), `seconds`, `qps`, `end_to_end_seconds` and `end_to_end_qps`. C++ returns a `Report` with the same fields; its `recall` is -1 without ground truth.
 
 On the GPU, the search time leaves out copying the queries and results and merging the shards. The end-to-end time includes them. On the CPU, both are the same.
 

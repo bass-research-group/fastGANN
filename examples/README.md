@@ -95,7 +95,7 @@ python3 python/search.py ../configs/fastgann-cpu.config  # Python
 
 The CPU search reuses the index in `sift/index` and runs with all CPU threads. It runs fastest on a CPU with AVX-512 BW and VNNI, and needs an L2 RaBitQ codebook with 1, 2 or 4 bits whose code fills whole 64-byte lines. For SIFT1M's 128 dimensions, only 4 bits fit, which is the default. See the [CPU search guide](../docs/cpu-search.md) for per-edge codes and pruning.
 
-The program searches at 9 beam sizes with `k` = 100. It sets `k`, `beam`, `warmup` and `repeat` itself, so it ignores those four fields of the config's `[search]` table. For each beam, `report` prints the number of queries, `k`, the recall, the search time and the throughput; on the GPU it also prints the end-to-end time, with copies and merging. Each run writes `sift/sift.csv` with the columns `k,beam,recall,qps`.
+The program searches at 9 beam sizes with `k` = 100. It sets `k`, `beam`, `warmup` and `repeat` itself, so it ignores those four fields of the config's `[search]` table. For each beam, `report` prints the number of queries, `k`, the beam, the recall, the search time and the throughput; on the GPU it also prints the end-to-end time, with copies and merging. Each run writes `sift/sift.csv` with the columns `k,beam,recall,qps`.
 
 All queries go to the GPU, or to the CPU threads, as one batch. `ids` and `dists` hold each query's `k` results, nearest first. The codebook sets the metric. With `inner_product`, distances come back negated so smaller values mean nearer neighbors for both metrics. `build_index` takes the base type from the file: `.fvecs` for FP32, `.hvecs` for FP16 or `.bvecs` for UINT8. Queries are floats in all cases, and `read_vectors` converts `.bvecs` queries to floats.
 

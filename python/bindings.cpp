@@ -409,6 +409,7 @@ PYBIND11_MODULE(_fastgann, m) {
         .def_readwrite("search", &fg::Params::search);
 
     py::class_<fg::SearchStats>(m, "SearchStats")
+        .def_readonly("beam", &fg::SearchStats::beam)
         .def_readonly("seconds", &fg::SearchStats::seconds)
         .def_readonly("merge_seconds", &fg::SearchStats::merge_seconds)
         .def_readonly("query_copy", &fg::SearchStats::query_copy)
@@ -547,6 +548,7 @@ PYBIND11_MODULE(_fastgann, m) {
         py::dict out;
         out["queries"] = r.queries;
         out["k"] = r.k;
+        out["beam"] = r.beam;
         out["recall"] = truth.is_none() ? py::object(py::none()) : py::float_(r.recall);
         out["seconds"] = r.seconds;
         out["qps"] = r.qps;

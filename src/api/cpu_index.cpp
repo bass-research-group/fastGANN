@@ -176,6 +176,7 @@ void CpuIndex::search(const float* queries, size_t nq, const CpuSearchParams& pa
     if (stats == nullptr) return;
 
     *stats = SearchStats{};
+    stats->beam = params.beam;
     std::sort(times.begin(), times.end());
     stats->seconds = (times[(times.size() - 1) / 2] + times[times.size() / 2]) / 2;
     if (x.node && params.pruning == Pruning::Estimate) return;

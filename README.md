@@ -116,11 +116,12 @@ ids, dists, stats = index.search(queries, params.search)
 fg.report(ids, stats, fg.read_groundtruth("examples/sift/sift_groundtruth.ivecs"))
 ```
 
-On one H200, `report` prints:
+With the GPU preset's settings, `report` prints the output like this; the times depend on the GPU:
 
 ```text
 Queries       10000
 Top-k         10
+Beam          64
 Recall@10     98.23%
 Search time   5.578 ms, 1792910 QPS
 End to end    6.095 ms, 1640632 QPS (with copies and merge)

@@ -268,6 +268,7 @@ Report report(const uint32_t* ids, size_t nq, int k, const SearchStats& stats, c
     Report r;
     r.queries = nq;
     r.k = k;
+    r.beam = stats.beam;
     if (groundtruth) r.recall = recall(ids, nq, k, *groundtruth);
     r.seconds = stats.seconds;
     r.end_to_end_seconds = stats.seconds;
@@ -283,6 +284,7 @@ Report report(const uint32_t* ids, size_t nq, int k, const SearchStats& stats, c
     const auto add = [&](int length) { text.append(line, static_cast<size_t>(std::max(length, 0))); };
     add(std::snprintf(line, sizeof(line), "Queries       %zu\n", nq));
     add(std::snprintf(line, sizeof(line), "Top-k         %d\n", k));
+    if (stats.beam > 0) add(std::snprintf(line, sizeof(line), "Beam          %d\n", stats.beam));
     if (groundtruth) add(std::snprintf(line, sizeof(line), "Recall@%-6d %.2f%%\n", k, r.recall));
     add(std::snprintf(line, sizeof(line), "Search time   %.3f ms, %.0f QPS\n", r.seconds * 1e3, r.qps));
     if (!stats.shard_seconds.empty()) {

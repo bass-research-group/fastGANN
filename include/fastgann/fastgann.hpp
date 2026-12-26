@@ -229,6 +229,7 @@ struct CpuSearchParams {
 
 /** @brief What one search of a GpuIndex or a CpuIndex measured; a field the other one does not measure stays empty. */
 struct SearchStats {
+    int beam = 0;                         // the beam the search ran with
     double seconds = 0;                   // the search; GPU: the slowest shard's, transfers excluded
     double merge_seconds = 0;             // GPU: the shard merge, 0 with one shard
     std::vector<double> query_copy;       // GPU: per shard
@@ -581,6 +582,7 @@ double recall(const uint32_t* ids, size_t nq, int k, const Rows<uint32_t>& groun
 struct Report {
     size_t queries = 0;
     int k = 0;
+    int beam = 0;                         // SearchStats::beam
     double recall = -1;                   // recall@k in percent; -1 without ground truth
     double seconds = 0;                   // SearchStats::seconds
     double qps = 0;                       // queries / seconds
@@ -589,8 +591,8 @@ struct Report {
 };
 
 /**
- * @brief Print the queries, top-k, recall when ground truth is given, search time and throughput of one search, and
- * return them.
+ * @brief Print the queries, top-k, beam, recall when ground truth is given, search time and throughput of one search,
+ * and return them.
  *
  * @param ids nq x k result ids of the search
  * @param stats the SearchStats of the search
