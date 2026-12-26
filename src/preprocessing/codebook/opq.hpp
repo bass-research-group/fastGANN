@@ -8,14 +8,10 @@
 
 #include "io/vector_file.hpp"
 
-/** @brief Whether this build can train OPQ rotations: it found LAPACK and BLAS (FASTGANN_LAPACK). */
-bool opq_available();
-
 /**
  * @brief Train the OPQ rotation for a PQ code of `subspaces` subspaces: R, dim x dim row-major, x' = R x. Faiss's
  * OPQMatrix defaults: a random rotation to start, 50 updates, 40 k-means iterations before the first and 4 (hot started)
  * before each later one, 65,536 raw training vectors, and an 8-bit inner PQ whatever the final code's bits.
- * Throws std::runtime_error when the build has no LAPACK.
  */
 std::vector<float> opq_train(const BaseRows& base, int subspaces);
 

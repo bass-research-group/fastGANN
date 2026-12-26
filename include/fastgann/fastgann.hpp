@@ -28,7 +28,7 @@ DataType vector_file_type(const std::string& path);
 
 /**
  * @brief Codebook quantizer for L2 or inner product: RaBitQ, MSE-only TurboQuant, PQ or OPQ (PQ after a learned
- * rotation). Building OPQ requires LAPACK.
+ * rotation).
  */
 enum class Quantizer { RaBitQ, TurboQuant, PQ, OPQ };
 
@@ -381,7 +381,7 @@ private:
  *
  * @param vectors the base vectors, in the id order of the graph they will load with
  * @param path output codebook file
- * @throws std::invalid_argument on unsupported bits or subspaces, OPQ without LAPACK, or invalid vectors,
+ * @throws std::invalid_argument on unsupported bits or subspaces, or invalid vectors,
  * std::runtime_error on a file error
  */
 void build_codebook(const Vectors& vectors, const std::string& path, const CodebookParams& params = {});

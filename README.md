@@ -52,10 +52,7 @@ pip install .
 
 fastGANN needs the CUDA toolkit, an NVIDIA GPU of compute capability 8.0 or newer, a CPU with AVX2 and FMA, and the `patch` program. To build on a machine without that GPU, add `-DCMAKE_CUDA_ARCHITECTURES=<cc>`, such as 90. The first build compiles the kernels for the detected GPU and takes about 20 minutes.
 
-Some parts need extra libraries. Without them, everything else still builds and works.
-
-- **OPQ codebooks** need LAPACK and BLAS, such as `libopenblas-dev` on Ubuntu. CMake finds them on its own. Without them, you can't build OPQ codebooks, but you can still search ones built elsewhere. To use Intel MKL instead, add `-DBLA_VENDOR=Intel10_64lp_seq` to CMake, or `-C cmake.define.BLA_VENDOR=Intel10_64lp_seq` to pip.
-- **Building DiskANN graphs** needs the Boost headers, and **building CAGRA graphs** needs `-DFASTGANN_CAGRA=ON`. Converting either kind needs neither. See the [graph guide](docs/graphs.md).
+Two graph builders need more. **Building DiskANN graphs** needs the Boost headers, and **building CAGRA graphs** needs `-DFASTGANN_CAGRA=ON`. Without them, everything else still builds and works, and converting either kind of graph needs neither. See the [graph guide](docs/graphs.md).
 
 ### Run the SIFT1M example
 

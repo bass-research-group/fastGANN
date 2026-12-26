@@ -244,9 +244,6 @@ CodebookParams resolve_codebook(CodebookParams params, size_t dim) {
                                         std::to_string(chunk) + " subspaces, at most the dimension");
         }
     }
-    if (params.quantizer == Quantizer::OPQ && !opq_available()) {
-        throw std::invalid_argument("OPQ codebooks need LAPACK and BLAS, which this build did not find");
-    }
     if (turbo && fht_length(dim) < 128) {
         throw std::invalid_argument("TurboQuant codebooks need a padded dimension of at least 128");
     }
