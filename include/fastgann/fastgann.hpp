@@ -240,6 +240,54 @@ struct SearchStats {
     std::vector<uint32_t> estimates;      // CPU, per query: code estimates
 };
 
+/** @brief Where load and load_from_files put an index. */
+enum class Device { GPU, CPU };
+
+/** @brief How load and load_from_files place an index: the device and, on the GPU, the shard's placement. */
+struct IndexParams {
+    Device device = Device::GPU;
+    std::vector<int> devices;             // GPU: empty for every visible GPU; load uses the first
+    /** @brief GPU: requested placement; an index that does not fit in GPU memory loads out-of-core anyway. */
+    Placement placement = Placement::InMemory;
+    DataType dtype = DataType::Auto;      // GPU: raw storage, as GpuLoadParams::dtype
+    CacheConfig cache;                    // GPU, out-of-core only
+};
+
+/** @brief One search of an Index. The GPU search ignores the fields marked CPU. */
+struct SearchParams {
+    /** @brief Results per query, 1 <= k <= beam. */
+    int k = 10;
+    /** @brief Beam size of the graph search; a wider beam raises recall and search time. */
+    int beam = 64;
+    int threads = 0;                      // CPU: threads, 0 for all
+    Pruning pruning = Pruning::Estimate;  // CPU: which neighbors get an exact distance
+    float threshold = 1.0f;               // CPU: Tail: the multiplier, above 0; Ratio: the part dropped, 0 to below 1
+    int warmup = 0;                       // timing only: untimed runs before the timed ones
+    int repeat = 1;                       // timing only: timed runs; the search time is their median
+};
+
+/**
+ * @brief Every setting of build_index, load and search, in one object.
+ *
+ * Params{} holds the library defaults. load_params reads a config file over them, and fields set in code override
+ * both.
+ */
+struct Params {
+    IndexParams index;
+    GraphParams graph;
+    CodebookParams codebook;
+    SearchParams search;
+};
+
+/**
+ * @brief Read a config file (a TOML subset) over the defaults: the tables [index], [index.cache],
+ * [index.cache.rank], [graph], [codebook] and [search], with the field names of Params. configs/ holds the presets.
+ *
+ * @throws std::invalid_argument on an unknown table or key or a wrong value, naming its line, or on settings that do
+ * not work together; std::runtime_error when the file is missing or cannot be read
+ */
+Params load_params(const std::string& path);
+
 /**
  * @brief A quantized graph index split into shards, each on a GPU, searched as one index.
  *
@@ -369,6 +417,32 @@ private:
 };
 
 /**
+ * @brief A GpuIndex or a CpuIndex, from load or load_from_files, searched with SearchParams.
+ *
+ * An Index is movable, not copyable.
+ */
+class Index {
+public:
+    explicit Index(GpuIndex index);
+    explicit Index(CpuIndex index);
+
+    /** @brief Search as GpuIndex::search or CpuIndex::search, with the fields of params that the device uses. */
+    void search(const float* queries, size_t nq, const SearchParams& params, uint32_t* ids, float* dists,
+                SearchStats* stats = nullptr);
+
+    Device device() const;
+    size_t size() const;
+    size_t dim() const;
+    int degree() const;
+    GpuIndex* gpu();                      // the GPU index, or null on the CPU
+    CpuIndex* cpu();                      // the CPU index, or null on the GPU
+
+private:
+    std::unique_ptr<GpuIndex> gpu_;
+    std::unique_ptr<CpuIndex> cpu_;
+};
+
+/**
  * @brief Build the codes of the base vectors and save them, per node or per edge (CodebookParams::layout).
  *
  * A per-node codebook holds one code per vector; the base streams through in batches, so it need not fit in memory.
@@ -436,6 +510,40 @@ void build_graph(const Vectors& vectors, const std::string& path, const GraphPar
  */
 void convert_graph(const std::string& input, const std::string& path, GraphFormat format, int degree = 0);
 
+/**
+ * @brief Build the files of an index in a folder, as params asks, and record them in its manifest, index.toml.
+ *
+ * The folder gets a graph (build_graph with params.graph), codes (build_codebook with params.codebook) and, when
+ * params.index asks for out-of-core GPU placement, a cache rank (build_cache_rank with params.index.cache.rank). A
+ * file whose manifest entry matches the base vectors (their path, size and modification time) and the settings it
+ * needs is reused; a changed graph also rebuilds the per-edge codes and the cache rank.
+ *
+ * @param vectors the base vectors as a file, which load reads again; its absolute path goes in the manifest
+ * @param dir the index folder, created if missing
+ * @throws std::invalid_argument when the vectors are not a file or params do not work together, and as the build
+ * functions do
+ */
+void build_index(const Vectors& vectors, const std::string& dir, const Params& params = {});
+
+/**
+ * @brief Load the index that build_index made in a folder, on params.index.device. Loading never builds a file.
+ *
+ * The GPU takes per-node codes only. A saved cache rank is used with the rule it was built with.
+ *
+ * @throws std::invalid_argument when the folder has no manifest, its base file is missing or changed since build_index,
+ * or its index does not suit params, and as GpuIndex::load and CpuIndex::load do
+ */
+Index load(const std::string& dir, const Params& params = {});
+
+/**
+ * @brief Load an index from its files, on params.index.device: GpuIndex::load or CpuIndex::load.
+ *
+ * On the GPU, an empty codebook is built at load under params.codebook, and an out-of-core index builds its cache
+ * rank. The CPU needs a saved codebook.
+ */
+Index load_from_files(const Vectors& vectors, const std::string& graph, const std::string& codebook,
+                      const Params& params = {});
+
 /** @brief Rows read from a file: n rows of dim values, row-major in data. */
 template <typename T>
 struct Rows {
@@ -468,6 +576,28 @@ Rows<uint32_t> read_groundtruth(const std::string& path);
  * @throws std::invalid_argument when k < 1 or groundtruth has fewer than nq rows or fewer than k ids per row
  */
 double recall(const uint32_t* ids, size_t nq, int k, const Rows<uint32_t>& groundtruth);
+
+/** @brief What report printed about one search. */
+struct Report {
+    size_t queries = 0;
+    int k = 0;
+    double recall = -1;                   // recall@k in percent; -1 without ground truth
+    double seconds = 0;                   // SearchStats::seconds
+    double qps = 0;                       // queries / seconds
+    double end_to_end_seconds = 0;        // GPU: with query and result copies and the merge; CPU: seconds
+    double end_to_end_qps = 0;
+};
+
+/**
+ * @brief Print the queries, top-k, recall when ground truth is given, search time and throughput of one search, and
+ * return them.
+ *
+ * @param ids nq x k result ids of the search
+ * @param stats the SearchStats of the search
+ * @param groundtruth optional; recall is skipped when null
+ */
+Report report(const uint32_t* ids, size_t nq, int k, const SearchStats& stats,
+              const Rows<uint32_t>* groundtruth = nullptr);
 
 /** @brief Set the library's console verbosity for the whole process: lines at or below `level` print. */
 void set_log_level(LogLevel level);

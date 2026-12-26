@@ -32,6 +32,7 @@ namespace fastgann {
 
 void build_cache_rank(const Vectors& vectors, const std::string& graph, const std::string& path,
                       const CacheRankParams& params) {
+    const auto start = std::chrono::steady_clock::now();
     const GraphFile file(graph);
     const size_t nodes = file.nodes();
     const uint32_t degree = file.degree();
@@ -50,6 +51,9 @@ void build_cache_rank(const Vectors& vectors, const std::string& graph, const st
     cache_rank::Rank rank =
         cache_rank::build(rule, nodes, degree, entry, nodes, [&](size_t u) { return adjacency + u * degree; });
     cache_rank::write(path, rank);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    log_info("Cache rank: built %s for %zu nodes in %.1f s\n",
+             rule.method == cache_rank::Kind::HOP_DEGREE_PATH ? "HopDegreePath" : "InDegree", nodes, seconds);
 }
 
 namespace {

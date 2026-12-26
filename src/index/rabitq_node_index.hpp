@@ -16,6 +16,18 @@
 
 inline constexpr size_t kMaxPaddedDim = 4096;
 
+// Why the CPU search cannot take per-node codes of `bits` bits for `dim` dimensions, or empty when it can: each code
+// fills whole 64-byte lines, which build_index checks before it builds and load before it reads.
+inline std::string node_lines_problem(size_t dim, unsigned bits) {
+  const size_t padded = node_paddim(int(dim), int(bits));
+  if (padded > kMaxPaddedDim)
+    return "The CPU search takes at most " + std::to_string(kMaxPaddedDim) + " dimensions, not " + std::to_string(dim);
+  if (bits * padded % 512 == 0) return "";
+  return "The CPU search needs each code to fill whole 64-byte lines: 4-bit codes need more than 64 dimensions, 2-bit "
+         "more than 128 and 1-bit more than 256, not " + std::to_string(bits) + "-bit codes of " + std::to_string(dim) +
+         " dimensions";
+}
+
 struct alignas(64) CodeLine {
   std::array<uint8_t, 64> bytes;
 };
@@ -52,9 +64,10 @@ class RabitqNodeIndex {
     padded_dim = head.cdim;
     if (head.version != 2 || head.n != n || head.dim != base_dim || head.metric != 0 ||
         head.rotation != NODE_ROT_FWHT || (bits != 1 && bits != 2 && bits != 4) ||
-        padded_dim != size_t(node_paddim(int(base_dim), int(bits))) || bits * padded_dim % 512 != 0 ||
-        padded_dim > kMaxPaddedDim)
+        padded_dim != size_t(node_paddim(int(base_dim), int(bits))))
       throw std::runtime_error("Unsupported per-node RaBitQ codebook " + std::string(path));
+    if (const std::string problem = node_lines_problem(base_dim, bits); !problem.empty())
+      throw std::invalid_argument(problem);
     lines = bits * padded_dim / 512;
     signs.resize(padded_dim);
     centroid.resize(padded_dim);

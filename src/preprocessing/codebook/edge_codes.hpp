@@ -11,6 +11,12 @@
 // Both builders run on the process's OpenMP threads and take at most 2^31 nodes, the CPU search's limit.
 
 /**
+ * @brief Throw std::invalid_argument unless per-edge codes take n vectors of dim dimensions: at most 2^31 vectors of
+ * 33 to 2048 dimensions, at most 1024 for PQ. build_index checks it before it builds the graph.
+ */
+void check_edge_shape(size_t n, size_t dim, bool pq);
+
+/**
  * @brief Build SymphonyQG's per-edge 1-bit RaBitQ index over a graph, as its own builder encodes the edges it chose.
  *
  * The entry point is the base vector nearest the centroid (index/entry.hpp). A row's unused slots (0xFFFFFFFF) repeat

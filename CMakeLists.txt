@@ -56,7 +56,8 @@ endforeach()
 add_library(fastgann STATIC src/api/index.cu src/api/cpu_index.cpp src/api/build.cpp src/api/files.cpp src/index/qg.cu
                             src/search/select_resident.cu src/search/select_direct.cu src/search/select_delayed.cu
                             src/preprocessing/graph/symphonyqg_builder.cpp src/preprocessing/codebook/codebook.cpp
-                            src/preprocessing/codebook/opq.cpp src/preprocessing/codebook/edge_codes.cpp)
+                            src/preprocessing/codebook/opq.cpp src/preprocessing/codebook/edge_codes.cpp
+                            src/api/params.cpp src/api/index_dir.cpp)
 target_include_directories(fastgann PUBLIC ${PROJECT_SOURCE_DIR}/include PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_options(fastgann PUBLIC
     $<$<COMPILE_LANGUAGE:CUDA>:-O3 -Xcompiler=-fopenmp>
