@@ -42,7 +42,7 @@ In code, a choice is an enum, such as `fastgann.Device.CPU` in Python or `fastga
 |---|---|---|
 | `device` | `"gpu"` | `"gpu"` (`GPU`) or `"cpu"` (`CPU`) |
 | `devices` | `[]` | GPU: the GPU IDs to use; an empty list selects every visible GPU. `load` puts the index on the first one. To split an index over several GPUs, load its shards with `GpuIndex.load`. |
-| `placement` | `"in_memory"` | GPU: `"in_memory"` (`InMemory`) or `"out_of_core"` (`OutOfCore`). An index that does not fit in GPU memory loads out-of-core anyway. Out-of-core needs a dimension that is a multiple of 4, and `build_index` then also builds a cache rank. |
+| `placement` | `"in_memory"` | GPU: `"in_memory"` (`InMemory`) or `"out_of_core"` (`OutOfCore`). An index that does not fit in GPU memory loads out-of-core anyway. With out-of-core placement, `build_index` also builds a cache rank. |
 | `dtype` | `"auto"` | GPU: raw storage. `"auto"` (`Auto`) keeps the input type; `"float32"`, `"float16"` or `"uint8"` (`Float32`, `Float16`, `Uint8`) override it. Conversion to FP16 needs finite values in [−65504, 65504], and to UINT8 whole numbers in [0, 255]. |
 
 ### Cache

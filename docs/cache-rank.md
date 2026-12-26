@@ -2,7 +2,7 @@
 
 An out-of-core shard keeps its raw vectors and adjacency lists in host memory, and a cache of them on the GPU. The cache rank decides which nodes the cache holds. The rest are read from host memory when the search needs them.
 
-Only out-of-core search uses a cache rank. A shard that loads in memory ignores it. The cache needs a vector dimension that is a multiple of 4.
+Only out-of-core search uses a cache rank. A shard that loads in memory ignores it.
 
 ## Build it with the index
 

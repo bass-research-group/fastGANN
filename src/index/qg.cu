@@ -71,7 +71,6 @@ void QuantizationGraph::gpu_search(
     if (cached && !cachepool_ && cache_preload.empty() && cache_order.entries.empty()) {
         throw std::invalid_argument("Cached search needs a cache rank: build_cache_order or a saved rank file");
     }
-    if (cached && (dim_ & 3) != 0) throw std::runtime_error("The raw-vector cache needs dim % 4 == 0");
     const int padded_beam_size = static_cast<int>(effective_sort_beam_size(static_cast<uint32_t>(beam_sz)));
     log_debug("GPU %s search: nq=%d, padded beam=%d\n", mode, nq, padded_beam_size);
     const float phase2_rho = compute_max_rho_bound(static_cast<uint32_t>(degree_));
@@ -84,7 +83,9 @@ void QuantizationGraph::gpu_search(
     // [2] kernel; the upload picks the code layout, so it comes first. The index stays on the device from the first
     // search on (a cached index keeps its rows on the host)
     gpu_upload();
-    const size_t row_bytes = dim_ * element_bytes(dtype_);
+    // the raw vector as the exact distances read it: padded to a multiple of 4 elements, which a cache slot holds and
+    // a host row keeps zeroed (its padding reaches 16 bytes)
+    const size_t row_bytes = static_cast<size_t>(pad4(static_cast<int>(dim_))) * element_bytes(dtype_);
     KernelKey key{};
     key.quant = get_quant();
     key.qbits = get_bits();
