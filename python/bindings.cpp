@@ -20,13 +20,6 @@ namespace fg = fastgann;
 
 namespace {
 
-fg::GraphBuilder graph_builder(const std::string& name) {
-    if (name == "symphonyqg") return fg::GraphBuilder::SymphonyQG;
-    if (name == "diskann") return fg::GraphBuilder::DiskANN;
-    if (name == "cagra") return fg::GraphBuilder::CAGRA;
-    throw std::invalid_argument("Graph builder must be 'symphonyqg', 'diskann' or 'cagra', not '" + name + "'");
-}
-
 fg::GraphFormat graph_format(const std::string& name) {
     if (name == "diskann") return fg::GraphFormat::DiskANN;
     if (name == "cagra") return fg::GraphFormat::CAGRA;
@@ -186,6 +179,13 @@ PYBIND11_MODULE(_fastgann, m) {
         .value("Tail", fg::Pruning::Tail)
         .value("Ratio", fg::Pruning::Ratio)
         .value("Exact", fg::Pruning::Exact);
+    py::enum_<fg::GraphBuilder>(m, "GraphBuilder")
+        .value("SymphonyQG", fg::GraphBuilder::SymphonyQG)
+        .value("DiskANN", fg::GraphBuilder::DiskANN)
+        .value("CAGRA", fg::GraphBuilder::CAGRA);
+    py::enum_<fg::CodeLayout>(m, "CodeLayout")
+        .value("PerNode", fg::CodeLayout::PerNode)
+        .value("PerEdge", fg::CodeLayout::PerEdge);
     py::enum_<fg::LogLevel>(m, "LogLevel")
         .value("error", fg::LogLevel::error)
         .value("warn", fg::LogLevel::warn)
@@ -195,38 +195,45 @@ PYBIND11_MODULE(_fastgann, m) {
 
     const fg::GraphParams graph_defaults;
     py::class_<fg::GraphParams>(m, "GraphParams")
-        .def(py::init([](int degree, int ef, int iterations, int threads, float alpha, int intermediate_degree) {
-            return fg::GraphParams{degree, ef, iterations, threads, alpha, intermediate_degree};
+        .def(py::init([](int degree, int ef, int iterations, int threads, float alpha, int intermediate_degree,
+                         fg::GraphBuilder builder) {
+            return fg::GraphParams{degree, ef, iterations, threads, alpha, intermediate_degree, builder};
         }), py::arg("degree") = graph_defaults.degree, py::arg("ef") = graph_defaults.ef,
             py::arg("iterations") = graph_defaults.iterations, py::arg("threads") = graph_defaults.threads,
-            py::arg("alpha") = graph_defaults.alpha, py::arg("intermediate_degree") = graph_defaults.intermediate_degree)
+            py::arg("alpha") = graph_defaults.alpha, py::arg("intermediate_degree") = graph_defaults.intermediate_degree,
+            py::arg("builder") = graph_defaults.builder)
         .def("__repr__", [](const fg::GraphParams& params) {
             return py::str("GraphParams(degree={}, ef={}, iterations={}, threads={}, alpha={:.6g}, "
-                           "intermediate_degree={})")
+                           "intermediate_degree={}, builder={})")
                 .format(params.degree, params.ef, params.iterations, params.threads, params.alpha,
-                        params.intermediate_degree);
+                        params.intermediate_degree, params.builder);
         })
         .def_readwrite("degree", &fg::GraphParams::degree)
         .def_readwrite("ef", &fg::GraphParams::ef)
         .def_readwrite("iterations", &fg::GraphParams::iterations)
         .def_readwrite("threads", &fg::GraphParams::threads)
         .def_readwrite("alpha", &fg::GraphParams::alpha)
-        .def_readwrite("intermediate_degree", &fg::GraphParams::intermediate_degree);
+        .def_readwrite("intermediate_degree", &fg::GraphParams::intermediate_degree)
+        .def_readwrite("builder", &fg::GraphParams::builder);
 
     const fg::CodebookParams codebook_defaults;
     py::class_<fg::CodebookParams>(m, "CodebookParams")
-        .def(py::init([](fg::Quantizer quantizer, int bits, fg::Metric metric, int subspaces) {
-            return fg::CodebookParams{quantizer, bits, metric, subspaces};
+        .def(py::init([](fg::Quantizer quantizer, int bits, fg::Metric metric, int subspaces, fg::CodeLayout layout,
+                         int threads) {
+            return fg::CodebookParams{quantizer, bits, metric, subspaces, layout, threads};
         }), py::arg("quantizer") = codebook_defaults.quantizer, py::arg("bits") = codebook_defaults.bits,
-            py::arg("metric") = codebook_defaults.metric, py::arg("subspaces") = codebook_defaults.subspaces)
+            py::arg("metric") = codebook_defaults.metric, py::arg("subspaces") = codebook_defaults.subspaces,
+            py::arg("layout") = codebook_defaults.layout, py::arg("threads") = codebook_defaults.threads)
         .def("__repr__", [](const fg::CodebookParams& params) {
-            return py::str("CodebookParams(quantizer={}, bits={}, metric={}, subspaces={})")
-                .format(params.quantizer, params.bits, params.metric, params.subspaces);
+            return py::str("CodebookParams(quantizer={}, bits={}, metric={}, subspaces={}, layout={}, threads={})")
+                .format(params.quantizer, params.bits, params.metric, params.subspaces, params.layout, params.threads);
         })
         .def_readwrite("quantizer", &fg::CodebookParams::quantizer)
         .def_readwrite("bits", &fg::CodebookParams::bits)
         .def_readwrite("metric", &fg::CodebookParams::metric)
-        .def_readwrite("subspaces", &fg::CodebookParams::subspaces);
+        .def_readwrite("subspaces", &fg::CodebookParams::subspaces)
+        .def_readwrite("layout", &fg::CodebookParams::layout)
+        .def_readwrite("threads", &fg::CodebookParams::threads);
 
     const fg::CacheRankParams rank_defaults;
     py::class_<fg::CacheRankParams>(m, "CacheRankParams")
@@ -242,16 +249,6 @@ PYBIND11_MODULE(_fastgann, m) {
         .def_readwrite("hops", &fg::CacheRankParams::hops)
         .def_readwrite("in_degree", &fg::CacheRankParams::in_degree)
         .def_readwrite("path_steps", &fg::CacheRankParams::path_steps);
-
-    const fg::EdgeIndexParams edge_defaults;
-    py::class_<fg::EdgeIndexParams>(m, "EdgeIndexParams")
-        .def(py::init([](fg::Quantizer quantizer, int threads) { return fg::EdgeIndexParams{quantizer, threads}; }),
-             py::arg("quantizer") = edge_defaults.quantizer, py::arg("threads") = edge_defaults.threads)
-        .def("__repr__", [](const fg::EdgeIndexParams& params) {
-            return py::str("EdgeIndexParams(quantizer={}, threads={})").format(params.quantizer, params.threads);
-        })
-        .def_readwrite("quantizer", &fg::EdgeIndexParams::quantizer)
-        .def_readwrite("threads", &fg::EdgeIndexParams::threads);
 
     const fg::CacheConfig cache_defaults;
     py::class_<fg::CacheConfig>(m, "CacheConfig")
@@ -355,12 +352,6 @@ PYBIND11_MODULE(_fastgann, m) {
         .def_readwrite("codebook", &PythonShard::codebook)
         .def_readwrite("cache_rank", &PythonShard::cache_rank);
 
-    m.def("build_graph",
-          [](const PythonVectors vectors, const std::string& path, const std::string& builder, fg::GraphParams params) {
-        const fg::GraphBuilder native = graph_builder(builder);
-        py::gil_scoped_release release;
-        fg::build_graph(vectors.value, path, native, params);
-    }, py::arg("vectors"), py::arg("path"), py::arg("builder"), py::arg("params") = fg::GraphParams{});
     m.def("build_graph", [](const PythonVectors vectors, const std::string& path, fg::GraphParams params) {
         py::gil_scoped_release release;
         fg::build_graph(vectors.value, path, params);
@@ -370,20 +361,16 @@ PYBIND11_MODULE(_fastgann, m) {
         py::gil_scoped_release release;
         fg::convert_graph(input, path, native, degree);
     }, py::arg("input"), py::arg("path"), py::arg("format"), py::arg("degree") = 0);
-    m.def("build_codebook", [](const PythonVectors vectors, const std::string& path, fg::CodebookParams params) {
+    m.def("build_codebook", [](const PythonVectors vectors, const std::string& path, fg::CodebookParams params,
+                               const std::string& graph) {
         py::gil_scoped_release release;
-        fg::build_codebook(vectors.value, path, params);
-    }, py::arg("vectors"), py::arg("path"), py::arg("params") = fg::CodebookParams{});
+        fg::build_codebook(vectors.value, path, params, graph);
+    }, py::arg("vectors"), py::arg("path"), py::arg("params") = fg::CodebookParams{}, py::arg("graph") = "");
     m.def("build_cache_rank",
           [](const PythonVectors vectors, const std::string& graph, const std::string& path, fg::CacheRankParams params) {
         py::gil_scoped_release release;
         fg::build_cache_rank(vectors.value, graph, path, params);
     }, py::arg("vectors"), py::arg("graph"), py::arg("path"), py::arg("params") = fg::CacheRankParams{});
-    m.def("build_edge_index",
-          [](const PythonVectors vectors, const std::string& graph, const std::string& path, fg::EdgeIndexParams params) {
-        py::gil_scoped_release release;
-        fg::build_edge_index(vectors.value, graph, path, params);
-    }, py::arg("vectors"), py::arg("graph"), py::arg("path"), py::arg("params") = fg::EdgeIndexParams{});
 
     py::class_<PythonGpuIndex>(m, "GpuIndex")
         .def_static("load", [](const std::vector<PythonShard>& shards, fg::GpuLoadParams params) {
@@ -413,15 +400,10 @@ PYBIND11_MODULE(_fastgann, m) {
              py::arg("shard") = 0);
 
     py::class_<PythonCpuIndex>(m, "CpuIndex")
-        .def_static("load_node",
-                    [](const PythonVectors vectors, const std::string& graph, const std::string& codebook) {
+        .def_static("load", [](const PythonVectors vectors, const std::string& graph, const std::string& codebook) {
             py::gil_scoped_release release;
-            return std::make_unique<PythonCpuIndex>(fg::CpuIndex::load_node(vectors.value, graph, codebook));
+            return std::make_unique<PythonCpuIndex>(fg::CpuIndex::load(vectors.value, graph, codebook));
         }, py::arg("vectors"), py::arg("graph"), py::arg("codebook"))
-        .def_static("load_edge", [](const std::string& path, fg::Quantizer quantizer, size_t dim, int degree) {
-            py::gil_scoped_release release;
-            return std::make_unique<PythonCpuIndex>(fg::CpuIndex::load_edge(path, quantizer, dim, degree));
-        }, py::arg("path"), py::arg("quantizer"), py::arg("dim"), py::arg("degree") = 32)
         .def("search", [](PythonCpuIndex& index, py::handle input, fg::CpuSearchParams params) {
             return search_rows(index, input, params);
         }, py::arg("queries"), py::arg("params"))

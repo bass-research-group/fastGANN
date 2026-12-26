@@ -1,5 +1,5 @@
-// The build steps of the public API (include/fastgann/fastgann.hpp) that write files: the codebook, the cache rank, the
-// per-edge index of the CPU search, and the graph, built or converted. Host-only.
+// The build steps of the public API (include/fastgann/fastgann.hpp) that write files: the codes, per node or per edge,
+// the cache rank, and the graph, built or converted. Host-only.
 
 #include "fastgann/fastgann.hpp"
 
@@ -30,11 +30,6 @@
 
 namespace fastgann {
 
-void build_codebook(const Vectors& vectors, const std::string& path, const CodebookParams& params) {
-    const std::vector<char> image = codebook_image(vectors, params);
-    write_file(path, [&](std::ofstream& f) { f.write(image.data(), static_cast<std::streamsize>(image.size())); });
-}
-
 void build_cache_rank(const Vectors& vectors, const std::string& graph, const std::string& path,
                       const CacheRankParams& params) {
     const GraphFile file(graph);
@@ -58,7 +53,7 @@ void build_cache_rank(const Vectors& vectors, const std::string& graph, const st
 }
 
 namespace {
-/** @brief Restore the process's OpenMP thread count on scope exit; the graph and edge-index builders set it for
+/** @brief Restore the process's OpenMP thread count on scope exit; the graph and per-edge code builders set it for
  * the build. */
 struct OmpThreads {
     int saved = omp_get_max_threads();
@@ -66,11 +61,23 @@ struct OmpThreads {
 };
 }  // namespace
 
-void build_edge_index(const Vectors& vectors, const std::string& graph, const std::string& path,
-                      const EdgeIndexParams& params) {
+void build_codebook(const Vectors& vectors, const std::string& path, const CodebookParams& params,
+                    const std::string& graph) {
+    if (params.layout == CodeLayout::PerNode) {
+        const std::vector<char> image = codebook_image(vectors, params);
+        write_file(path, [&](std::ofstream& f) { f.write(image.data(), static_cast<std::streamsize>(image.size())); });
+        return;
+    }
+    if (params.layout != CodeLayout::PerEdge) throw std::invalid_argument("Unknown code layout");
+    if (params.threads < 0) throw std::invalid_argument("Codebook threads must be 0 (all) or positive");
     const bool pq = params.quantizer == Quantizer::PQ;
     if (!pq && params.quantizer != Quantizer::RaBitQ) throw std::invalid_argument("Per-edge codes are RaBitQ or PQ");
-    if (params.threads < 0) throw std::invalid_argument("Edge index threads must be 0 (all) or positive");
+    if (params.metric != Metric::L2) throw std::invalid_argument("Per-edge codes are for L2 distance");
+    if (params.subspaces != 0 || (params.bits != 0 && params.bits != (pq ? 4 : 1))) {
+        throw std::invalid_argument("Per-edge codes take subspaces 0 and bits 0 or their width: RaBitQ 1 bit, PQ 4 "
+                                    "bits per 4 dimensions");
+    }
+    if (graph.empty()) throw std::invalid_argument("Per-edge codes need the graph file");
     const BaseRows base(vectors);
     base.check_finite();
     const OmpThreads omp_threads;
@@ -85,10 +92,7 @@ void build_edge_index(const Vectors& vectors, const std::string& graph, const st
 }
 
 void build_graph(const Vectors& vectors, const std::string& path, const GraphParams& params) {
-    build_graph(vectors, path, GraphBuilder::SymphonyQG, params);
-}
-
-void build_graph(const Vectors& vectors, const std::string& path, GraphBuilder builder, const GraphParams& params) {
+    const GraphBuilder builder = params.builder;
     if (builder != GraphBuilder::CAGRA && params.ef <= 0) throw std::invalid_argument("Graph ef must be positive");
     // checked here, as DiskANN's builder compiles with -Ofast, which assumes there is no NaN or infinity
     if (builder == GraphBuilder::DiskANN && !(std::isfinite(params.alpha) && params.alpha >= 1.0f)) {

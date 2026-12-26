@@ -18,7 +18,7 @@ def main():
     truth = fastgann.read_groundtruth(sift.truth_path)
     if cpu:
         print(f"Loading {sift.graph_path()} and {sift.codebook_path()} for the CPU search")
-        index = fastgann.CpuIndex.load_node(sift.base(), sift.graph_path(), sift.codebook_path())
+        index = fastgann.CpuIndex.load(sift.base(), sift.graph_path(), sift.codebook_path())
         params = fastgann.CpuSearchParams()
         params.threads = 0  # CPU threads, 0 for all
         return sweep(index, params, queries, truth)

@@ -92,6 +92,12 @@ struct Shard {
     std::string cache_rank;
 };
 
+/**
+ * @brief Where codes are stored. PerNode: one code per vector, in a codebook file, searched on the GPU or the CPU.
+ * PerEdge: one code per edge, in a file that also holds the vectors and the graph, searched on the CPU only.
+ */
+enum class CodeLayout { PerNode, PerEdge };
+
 /** @brief How build_codebook, or a load without a saved codebook, quantizes the base vectors. */
 struct CodebookParams {
     Quantizer quantizer = Quantizer::RaBitQ;
@@ -101,6 +107,9 @@ struct CodebookParams {
     Metric metric = Metric::L2;
     // PQ and OPQ only, required: a multiple of 32 (4 bits) or 16 (8 bits), at most the dimension
     int subspaces = 0;
+    // PerEdge: RaBitQ (1 bit per dimension) or PQ (4 bits per 4 dimensions), L2, subspaces 0, bits 0 or that width
+    CodeLayout layout = CodeLayout::PerNode;
+    int threads = 0;                      // CPU threads of the build, 0 for all
 };
 
 /**
@@ -136,6 +145,7 @@ struct GraphParams {
     int threads = 0;                      // CPU threads, 0 for all
     float alpha = 1.2f;                   // DiskANN: pruning slack, at least 1; a larger one keeps longer edges
     int intermediate_degree = 128;        // CAGRA: neighbors per node before pruning; at least degree, below n
+    GraphBuilder builder = GraphBuilder::SymphonyQG;
 };
 
 /** @brief The graph files of other systems that convert_graph reads. */
@@ -152,12 +162,6 @@ struct CacheRankParams {
     int hops = 4;                         // HopDegreePath: hops from the entry point that rank first, 1 to 8
     int in_degree = 0;                    // HopDegreePath: in-degree that ranks next; 0: twice the graph degree
     int path_steps = 2;                   // HopDegreePath: walk length of the in-path count, 1 to 8
-};
-
-/** @brief How build_edge_index codes the edges of a graph for the CPU search. */
-struct EdgeIndexParams {
-    Quantizer quantizer = Quantizer::RaBitQ;  // RaBitQ: 1 bit per dimension; PQ: 4 bits per 4 dimensions
-    int threads = 0;                          // CPU threads, 0 for all
 };
 
 /**
@@ -307,37 +311,28 @@ private:
 /**
  * @brief A graph index searched on the CPU, with one code per node or one per edge, for L2 distance.
  *
- * Create it with load_node or load_edge. The search is fastest with AVX-512 and VNNI; built on other CPUs, it uses
- * slower AVX2 code. A CpuIndex is movable, not copyable.
+ * Create it with load. The search is fastest with AVX-512 and VNNI; built on other CPUs, it uses slower AVX2 code. A
+ * CpuIndex is movable, not copyable.
  */
 class CpuIndex {
 public:
     /**
-     * @brief Load per-node RaBitQ codes: the base vectors, a graph and a codebook, the files of a GpuIndex shard.
+     * @brief Load the codes of a codebook file, per node or per edge, which its contents tell apart.
      *
-     * The base vectors and the graph are read into memory. A graph slot of 0xFFFFFFFF is skipped. The search starts
-     * from the base vector nearest the mean of all vectors, as on the GPU.
+     * Per-node codes: the base vectors and the graph are read into memory, a graph slot of 0xFFFFFFFF is skipped, and
+     * the search starts from the base vector nearest the mean of all vectors, as on the GPU. A per-edge index, from
+     * build_codebook with CodeLayout::PerEdge or saved by SymphonyQG with 1-bit codes, holds its own vectors and graph
+     * and is read whole; the base vectors give its dimension and the graph its degree, a multiple of 32, which must
+     * match the file. Its search starts from the node it stores.
      *
      * @param vectors the base vectors, in the graph's id order; at most 2^31 of them
      * @param graph fixed-degree graph file, as in Shard::graph
-     * @param codebook a codebook from build_codebook: RaBitQ, L2, 1, 2 or 4 bits. Each vector's code must fill whole
-     * 64-byte lines: 4 bits need more than 64 dimensions, 2 bits more than 128, 1 bit more than 256; at most 4096.
+     * @param codebook a per-node codebook from build_codebook (RaBitQ, L2, 1, 2 or 4 bits; each vector's code must fill
+     * whole 64-byte lines: 4 bits need more than 64 dimensions, 2 bits more than 128, 1 bit more than 256; at most
+     * 4096), or a per-edge index
      * @throws std::invalid_argument when the files do not match or are not supported, std::runtime_error on a file error
      */
-    static CpuIndex load_node(const Vectors& vectors, const std::string& graph, const std::string& codebook);
-    /**
-     * @brief Load a per-edge index from build_edge_index, or an index saved by SymphonyQG with 1-bit codes.
-     *
-     * The whole file is read into memory. The search starts from the node the index stores.
-     *
-     * @param path the index file
-     * @param quantizer RaBitQ or PQ, as it was built
-     * @param dim the dimension of its vectors
-     * @param degree the degree of the graph it was built from, a multiple of 32
-     * @throws std::invalid_argument on an unsupported quantizer, dimension or degree, std::runtime_error when the file
-     * does not match them or on a file error
-     */
-    static CpuIndex load_edge(const std::string& path, Quantizer quantizer, size_t dim, int degree = 32);
+    static CpuIndex load(const Vectors& vectors, const std::string& graph, const std::string& codebook);
 
     /**
      * @brief Search nq queries for the k nearest base vectors by L2 distance.
@@ -374,17 +369,23 @@ private:
 };
 
 /**
- * @brief Build a codebook of the base vectors and save it, so loads read it rather than build it.
+ * @brief Build the codes of the base vectors and save them, per node or per edge (CodebookParams::layout).
  *
- * The base streams through in batches, so it need not fit in memory. The file is written under a temporary name and
- * renamed, so a failed build leaves no partial codebook.
+ * A per-node codebook holds one code per vector; the base streams through in batches, so it need not fit in memory.
+ * A per-edge index codes each edge u -> v as v's vector relative to u's and holds the base vectors, the graph and
+ * these codes in one file; its codes use a random rotation, so two builds give slightly different results, and a
+ * row's unused slots (0xFFFFFFFF) repeat its last neighbor. The file is written under a temporary name and renamed,
+ * so a failed build leaves no partial file.
  *
- * @param vectors the base vectors, in the id order of the graph they will load with
- * @param path output codebook file
- * @throws std::invalid_argument on unsupported bits or subspaces, or invalid vectors,
- * std::runtime_error on a file error
+ * @param vectors the base vectors, in the id order of the graph they will load with; per edge 33 to 2048 dimensions,
+ * at most 1024 for PQ
+ * @param path output file
+ * @param graph PerEdge only: fixed-degree graph file, as in Shard::graph, its degree a multiple of 32
+ * @throws std::invalid_argument on unsupported bits, subspaces or layout, invalid vectors, or a
+ * per-edge graph that does not match, std::runtime_error on a file error
  */
-void build_codebook(const Vectors& vectors, const std::string& path, const CodebookParams& params = {});
+void build_codebook(const Vectors& vectors, const std::string& path, const CodebookParams& params = {},
+                    const std::string& graph = "");
 
 /**
  * @brief Build the cache rank of a graph and save it, so out-of-core loads read it rather than build it.
@@ -404,24 +405,8 @@ void build_cache_rank(const Vectors& vectors, const std::string& graph, const st
                       const CacheRankParams& params = {});
 
 /**
- * @brief Build a per-edge index of a graph for the CPU search and save it.
- *
- * Each edge u -> v gets a code of v's vector relative to u's. The index holds the base vectors, the graph and these
- * codes in one file. The codes use a random rotation, so two builds give slightly different results. A row's unused
- * slots (0xFFFFFFFF) repeat its last neighbor. The file is written under a temporary name and renamed, so a failed
- * build leaves no partial index.
- *
- * @param vectors the base vectors the graph was built on, in its id order; 33 to 2048 dimensions, at most 1024 for PQ
- * @param graph fixed-degree graph file, as in Shard::graph; its degree a multiple of 32
- * @param path output index file
- * @throws std::invalid_argument when params are out of range, the vectors do not match the graph or a row has no
- * neighbor, std::runtime_error on a file error
- */
-void build_edge_index(const Vectors& vectors, const std::string& graph, const std::string& path,
-                      const EdgeIndexParams& params = {});
-
-/**
- * @brief Build a fixed-degree graph of the base vectors for L2 search and save it as a graph file (Shard::graph).
+ * @brief Build a fixed-degree graph of the base vectors for L2 search with params.builder, and save it as a graph file
+ * (Shard::graph).
  *
  * SymphonyQG's and DiskANN's builders (third_party/) run on the CPU, cuVS's CAGRA on the current GPU, all with the base
  * vectors in host memory. Two builds give different graphs of the same quality. DiskANN's graph goes through
@@ -430,12 +415,9 @@ void build_edge_index(const Vectors& vectors, const std::string& graph, const st
  *
  * @param vectors the base vectors, more nodes than params.degree; SymphonyQG takes 33 to 2048 dimensions
  * @param path output graph file
- * @param builder whose graph to build
  * @throws std::invalid_argument when params or the vectors are out of range, std::runtime_error on a file error, when
  * the builder fails or when fastGANN was compiled without it
  */
-void build_graph(const Vectors& vectors, const std::string& path, GraphBuilder builder, const GraphParams& params = {});
-/** @brief Build SymphonyQG's graph, as build_graph(vectors, path, GraphBuilder::SymphonyQG, params). */
 void build_graph(const Vectors& vectors, const std::string& path, const GraphParams& params = {});
 
 /**

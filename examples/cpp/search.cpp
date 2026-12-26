@@ -49,7 +49,7 @@ int main(int argc, char** argv) try {
     if (cpu) {
         std::printf("Loading %s and %s for the CPU search\n", sift::graph_path().c_str(),
                     sift::codebook_path().c_str());
-        auto index = fastgann::CpuIndex::load_node(sift::base(), sift::graph_path(), sift::codebook_path());
+        auto index = fastgann::CpuIndex::load(sift::base(), sift::graph_path(), sift::codebook_path());
         fastgann::CpuSearchParams params;
         params.threads = 0;  // CPU threads, 0 for all
         sweep(index, params);

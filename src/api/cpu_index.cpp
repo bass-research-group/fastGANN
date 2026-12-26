@@ -8,6 +8,8 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -40,11 +42,16 @@ struct CpuIndex::Impl {
     std::vector<cpu_search::SearchResult> counts;
 };
 
-CpuIndex CpuIndex::load_node(const Vectors& vectors, const std::string& graph_path, const std::string& codebook) {
+CpuIndex CpuIndex::load(const Vectors& vectors, const std::string& graph_path, const std::string& codebook) {
+    if (codebook.empty()) throw std::invalid_argument("The CPU search needs a codebook file: build it with build_codebook");
+    char magic[8]{};
+    {
+        std::ifstream file(codebook, std::ios::binary);
+        if (!file) throw std::runtime_error("Cannot open codebook " + codebook);
+        file.read(magic, sizeof(magic));
+    }
     const BaseRows rows(vectors);
-    rows.check_finite();
     const GraphFile graph(graph_path);
-    auto impl = std::make_unique<Impl>();
     const size_t n = rows.count(), dim = rows.dim(), degree = graph.degree();
     if (graph.nodes() != n) {
         throw std::invalid_argument("Graph " + graph_path + " has " + std::to_string(graph.nodes()) +
@@ -52,55 +59,62 @@ CpuIndex CpuIndex::load_node(const Vectors& vectors, const std::string& graph_pa
     }
     // the search marks expanded nodes with the high id bit
     if (n > (size_t{1} << 31)) throw std::invalid_argument("The CPU search takes at most 2^31 nodes");
-    auto node = std::make_unique<Impl::Node>();
-    node->base.resize(n * dim);
-#pragma omp parallel for schedule(static)
-    for (size_t i = 0; i < n; ++i) rows.read(i, node->base.data() + i * dim);
-    node->edges.assign(graph.adjacency(), graph.adjacency() + n * degree);
-    // a padded slot repeats the row's previous neighbor, or the node itself, which is visited before it is expanded
-    bool bad_id = false;
-#pragma omp parallel for schedule(static) reduction(|| : bad_id)
-    for (size_t u = 0; u < n; ++u) {
-        uint32_t* row = node->edges.data() + u * degree;
-        uint32_t last = static_cast<uint32_t>(u);
-        for (size_t j = 0; j < degree; ++j) {
-            if (row[j] == UINT32_MAX) row[j] = last;
-            else if (row[j] >= n) bad_id = true;
-            else last = row[j];
-        }
-    }
-    if (bad_id) throw std::invalid_argument("Graph " + graph_path + " has a neighbor id beyond the base");
-    node->codes.load(codebook.c_str(), n, dim);
+    auto impl = std::make_unique<Impl>();
     impl->n = n;
     impl->dim = dim;
     impl->degree = degree;
-    impl->bits = static_cast<int>(node->codes.bits);
-    impl->entry = static_cast<uint32_t>(compute_entry_point(rows));
-    impl->node = std::move(node);
-    return CpuIndex(std::move(impl));
-}
 
-CpuIndex CpuIndex::load_edge(const std::string& path, Quantizer quantizer, size_t dim, int degree) {
-    if (degree <= 0 || degree % 32 != 0) {
+    if (std::memcmp(magic, "FGNODE01", sizeof(magic)) == 0) {
+        // per-node codes, scored with the base vectors and the graph read into memory
+        rows.check_finite();
+        auto node = std::make_unique<Impl::Node>();
+        node->base.resize(n * dim);
+#pragma omp parallel for schedule(static)
+        for (size_t i = 0; i < n; ++i) rows.read(i, node->base.data() + i * dim);
+        node->edges.assign(graph.adjacency(), graph.adjacency() + n * degree);
+        // a padded slot repeats the row's previous neighbor, or the node itself, which is visited before it is expanded
+        bool bad_id = false;
+#pragma omp parallel for schedule(static) reduction(|| : bad_id)
+        for (size_t u = 0; u < n; ++u) {
+            uint32_t* row = node->edges.data() + u * degree;
+            uint32_t last = static_cast<uint32_t>(u);
+            for (size_t j = 0; j < degree; ++j) {
+                if (row[j] == UINT32_MAX) row[j] = last;
+                else if (row[j] >= n) bad_id = true;
+                else last = row[j];
+            }
+        }
+        if (bad_id) throw std::invalid_argument("Graph " + graph_path + " has a neighbor id beyond the base");
+        node->codes.load(codebook.c_str(), n, dim);
+        impl->bits = static_cast<int>(node->codes.bits);
+        impl->entry = static_cast<uint32_t>(compute_entry_point(rows));
+        impl->node = std::move(node);
+        return CpuIndex(std::move(impl));
+    }
+
+    // a per-edge index holds its own vectors and graph, of this dimension and degree: PQ starts with its EGPQ magic,
+    // RaBitQ (SymphonyQG's layout) with the entry point
+    if (degree == 0 || degree % 32 != 0) {
         throw std::invalid_argument("A per-edge index has a degree that is a multiple of 32");
     }
-    auto impl = std::make_unique<Impl>();
-    impl->dim = dim;
-    impl->degree = static_cast<size_t>(degree);
-    if (quantizer == Quantizer::RaBitQ) {
-        impl->rabitq_edge = std::make_unique<RabitqEdgeIndex>(dim, degree, path);
-        impl->n = impl->rabitq_edge->get_num_nodes();
-        impl->entry = impl->rabitq_edge->get_entry_point();
-        impl->bits = 1;
-    } else if (quantizer == Quantizer::PQ) {
-        impl->pq_edge = std::make_unique<PQEdgeIndex>(path, dim, static_cast<size_t>(degree));
-        impl->n = impl->pq_edge->n;
+    uint64_t word = 0;
+    std::memcpy(&word, magic, sizeof(word));
+    size_t nodes = 0;
+    if (word == 0x51504745) {
+        impl->pq_edge = std::make_unique<PQEdgeIndex>(codebook, dim, degree);
+        nodes = impl->pq_edge->n;
         impl->entry = impl->pq_edge->entry;
         impl->bits = 4;
     } else {
-        throw std::invalid_argument("A per-edge index has RaBitQ or PQ codes");
+        impl->rabitq_edge = std::make_unique<RabitqEdgeIndex>(dim, static_cast<int>(degree), codebook);
+        nodes = impl->rabitq_edge->get_num_nodes();
+        impl->entry = impl->rabitq_edge->get_entry_point();
+        impl->bits = 1;
     }
-    if (impl->n > (size_t{1} << 31)) throw std::invalid_argument("The CPU search takes at most 2^31 nodes");
+    if (nodes != n) {
+        throw std::invalid_argument("Per-edge index " + codebook + " has " + std::to_string(nodes) + " nodes, the base " +
+                                    std::to_string(n));
+    }
     return CpuIndex(std::move(impl));
 }
 
