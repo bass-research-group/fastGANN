@@ -31,7 +31,7 @@ int main(int argc, char** argv) try {
         std::vector<float> dists(queries.n * params.search.k);
         fastgann::SearchStats stats;
         index.search(queries.data.data(), queries.n, params.search, ids.data(), dists.data(), &stats);
-        std::printf("\nBeam %d\n", beam);
+        std::printf("\n");  // report prints the beam
         const fastgann::Report result = fastgann::report(ids.data(), queries.n, params.search.k, stats, &truth);
         std::fprintf(csv, "%d,%d,%.4f,%.1f\n", params.search.k, beam, result.recall, result.qps);
     }

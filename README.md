@@ -112,6 +112,7 @@ fg.build_index("examples/sift/sift_base.fvecs", "examples/sift/index", params)  
 
 index = fg.load("examples/sift/index", params)
 queries = fg.read_vectors("examples/sift/sift_query.fvecs")
+params.search.warmup = 2  # untimed searches first, so the timing leaves out start-up
 ids, dists, stats = index.search(queries, params.search)
 fg.report(ids, stats, fg.read_groundtruth("examples/sift/sift_groundtruth.ivecs"))
 ```

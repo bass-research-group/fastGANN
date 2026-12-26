@@ -23,7 +23,7 @@ def main():
             params.search.warmup = 2   # untimed searches first
             params.search.repeat = 3   # timed searches; the report gives their median
             ids, dists, stats = index.search(queries, params.search)
-            print(f"\nBeam {beam}")
+            print()  # report prints the beam
             result = fastgann.report(ids, stats, truth)
             csv.write(f"{params.search.k},{beam},{result['recall']:.4f},{result['qps']:.1f}\n")
     print("\nWrote sift/sift.csv")
