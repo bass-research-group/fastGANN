@@ -123,9 +123,9 @@ With the GPU preset's settings, `report` prints the output like this; the times 
 Queries       10000
 Top-k         10
 Beam          64
-Recall@10     98.23%
-Search time   5.578 ms, 1792910 QPS
-End to end    6.095 ms, 1640632 QPS (with copies and merge)
+Recall@10     98.17%
+Search time   1.270 ms, 7872807 QPS
+End to end    1.779 ms, 5620115 QPS (with copies and merge)
 ```
 
 Run it from the repository root. It reuses the index that the SIFT1M example built in `examples/sift/index`. The index folder records where the base file is, and `load` reads the vectors from there, so keep that file in place.
