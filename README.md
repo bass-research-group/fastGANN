@@ -104,6 +104,8 @@ A basic search calls these five functions in order: read a config, build the ind
 | `index.search(queries, params.search)` | Find the `k` nearest base vectors of each query. |
 | `report(ids, stats, groundtruth)` | Print recall, search time and throughput. |
 
+Below is an example of how to use the Python API functions:
+
 ```python
 import fastgann as fg
 
@@ -117,31 +119,7 @@ ids, dists, stats = index.search(queries, params.search)
 fg.report(ids, stats, fg.read_groundtruth("examples/sift/sift_groundtruth.ivecs"))
 ```
 
-With the GPU preset's settings, `report` prints the output like this; the times depend on the GPU:
-
-```text
-Queries       10000
-Top-k         10
-Beam          64
-Recall@10     98.17%
-Search time   1.270 ms, 7872807 QPS
-End to end    1.779 ms, 5620115 QPS (with copies and merge)
-```
-
-Run it from the repository root. It reuses the index that the SIFT1M example built in `examples/sift/index`. The index folder records where the base file is, and `load` reads the vectors from there, so keep that file in place.
-
 In C++, include `<fastgann/fastgann.hpp>` and call the same functions in the `fastgann` namespace. `index.search` writes the results into `ids` and `dists` arrays you allocate; [examples/cpp](examples/cpp) shows the whole workflow. The [API reference](docs/api.md) covers the rest: building or loading each file on its own, other graph builders and quantizers, and searching several GPUs.
-
-### Choose the raw vector precision
-
-The GPU search keeps the base vectors in the type of the base file, such as FP32 for `.fvecs`. To store FP32 vectors as FP16 instead, which halves their memory, set `dtype` before you load the index, and `load` converts them for you:
-
-```python
-params.index.dtype = fg.DataType.Float16  # or dtype = "float16" in [index]
-index = fg.load("examples/sift/index", params)
-```
-
-The index folder stays the same, so nothing is rebuilt. Queries and distances stay FP32. FP16 rounding can lower recall slightly.
 
 ## 🔧 Configuration
 
