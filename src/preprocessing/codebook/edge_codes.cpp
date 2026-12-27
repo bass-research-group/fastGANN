@@ -27,6 +27,15 @@ struct EdgeRabitq {
 
 }  // namespace symqg
 
+void check_edge_shape(size_t n, size_t dim, bool pq) {
+    // the CPU search marks expanded nodes with the high id bit
+    if (n > (size_t{1} << 31)) throw std::invalid_argument("Per-edge codes take at most 2^31 nodes");
+    if (dim < 33 || dim > 2048) {
+        throw std::invalid_argument("Per-edge codes take 33 to 2048 dimensions, not " + std::to_string(dim));
+    }
+    if (pq && dim > 1024) throw std::invalid_argument("Per-edge PQ takes at most 1024 dimensions, not " + std::to_string(dim));
+}
+
 namespace {
 
 /** @brief Both builders' inputs: the base rows, every row's neighbors with no unused slot, and the entry point. */
@@ -51,14 +60,10 @@ EdgeGraph read_edge_graph(const BaseRows& base, const std::string& path) {
         throw std::invalid_argument("Graph " + path + " has " + std::to_string(graph.nodes()) + " nodes, the base " +
                                     std::to_string(g.n));
     }
-    // the CPU search marks expanded nodes with the high id bit
-    if (g.n > (size_t{1} << 31)) throw std::invalid_argument("Per-edge codes take at most 2^31 nodes");
+    check_edge_shape(g.n, g.dim, false);
     if (g.degree % 32 != 0) {
         throw std::invalid_argument("Per-edge codes need a graph degree that is a multiple of 32, not " +
                                     std::to_string(g.degree));
-    }
-    if (g.dim < 33 || g.dim > 2048) {
-        throw std::invalid_argument("Per-edge codes take 33 to 2048 dimensions, not " + std::to_string(g.dim));
     }
 
     g.rows.resize(g.n * g.dim);
@@ -122,9 +127,7 @@ void build_edge_rabitq(const BaseRows& base, const std::string& graph, const std
 }
 
 void build_edge_pq(const BaseRows& base, const std::string& graph, const std::string& path) {
-    if (base.dim() > 1024) {
-        throw std::invalid_argument("Per-edge PQ takes at most 1024 dimensions, not " + std::to_string(base.dim()));
-    }
+    check_edge_shape(base.count(), base.dim(), true);
     const EdgeGraph g = read_edge_graph(base, graph);
     symqg::QGEdgePQ pq(g.n, g.degree, g.dim);
     pq.build_from(g.rows.data(), g.neighbors.data(), g.entry);

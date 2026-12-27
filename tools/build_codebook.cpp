@@ -16,7 +16,7 @@ int main(int argc, char** argv) {
                      "  dimensions, 2 below 827, else 1. tbm: MSE-only TurboQuant, bits 2, 4 or 6 (auto 4), l2 or ip.\n"
                      "  pq: product quantization, l2 or ip; give both bits (4 or 8 per subspace) and subspaces (a\n"
                      "  multiple of 32 for 4 bits or 16 for 8 bits, at most the dimension), e.g. pq 8 l2 64. opq: PQ\n"
-                     "  after a learned rotation (OPQ), the same arguments; needs a build with LAPACK.\n",
+                     "  after a learned rotation (OPQ), the same arguments.\n",
                      argv[0]);
         return 1;
     };

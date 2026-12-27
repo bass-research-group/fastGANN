@@ -32,7 +32,8 @@ public:
     /**
      * @brief Describe the host rows; nothing is mapped or allocated until preload. List buffers need degree <= 64.
      * @param host node rows, nodes x stride floats, kept alive by the caller
-     * @param row_bytes raw-vector bytes at the start of each row, the bytes a slot holds
+     * @param row_bytes the bytes a slot holds: the raw vector at the start of each row, padded to a multiple of 4
+     * elements with the row's zeros
      * @param list_offset float offset of the neighbor ids in a row
      */
     CacheHost(const float* host, size_t stride, size_t nodes, size_t row_bytes, uint32_t degree, size_t list_offset)

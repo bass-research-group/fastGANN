@@ -1,4 +1,4 @@
-// Build a graph's per-edge index for the CPU search, through fastgann::build_edge_index.
+// Build a graph's per-edge index for the CPU search, through fastgann::build_codebook with per-edge codes.
 
 #include <cstdio>
 #include <cstdlib>
@@ -19,7 +19,8 @@ int main(int argc, char** argv) {
     if (argc < 4 || (argc - 4) % 2 != 0) return usage();
     fastgann::Vectors vectors;
     vectors.path = argv[1];
-    fastgann::EdgeIndexParams params;
+    fastgann::CodebookParams params;
+    params.layout = fastgann::CodeLayout::PerEdge;
     for (int i = 4; i < argc; i += 2) {
         const std::string flag = argv[i], value = argv[i + 1];
         bool ok = true;
@@ -43,7 +44,7 @@ int main(int argc, char** argv) {
     }
     try {
         fastgann::set_log_level(fastgann::LogLevel::info);
-        fastgann::build_edge_index(vectors, argv[2], argv[3], params);
+        fastgann::build_codebook(vectors, argv[3], params, argv[2]);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
         return 1;

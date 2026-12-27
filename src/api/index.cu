@@ -277,6 +277,7 @@ void GpuIndex::search(const float* queries, size_t nq, const GpuSearchParams& pa
     if (nq == 0) {
         if (stats != nullptr) {
             *stats = SearchStats{};
+            stats->beam = params.beam;
             stats->query_copy.assign(count, 0.0);
             stats->shard_seconds.assign(count, 0.0);
             stats->result_copy.assign(count, 0.0);
@@ -337,6 +338,7 @@ void GpuIndex::search(const float* queries, size_t nq, const GpuSearchParams& pa
     }
     if (stats) {
         *stats = SearchStats{};  // also clears the CPU fields of a reused SearchStats
+        stats->beam = params.beam;
         stats->merge_seconds = merge_seconds;
         stats->query_copy.assign(count, 0);
         stats->shard_seconds.assign(count, 0);

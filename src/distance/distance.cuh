@@ -6,7 +6,7 @@
 #include "common/utils.cuh"
 
 /*-------------------------------------------- distance --------------------------------------------*/
-/** @brief Four packed halves per lane. Even compact cache slots are 8-byte aligned (dim % 4 == 0). */
+/** @brief Four packed halves per lane. Cache slots hold rows padded to a multiple of 4 elements, so 8-byte aligned. */
 struct alignas(8) Half4 {
     __half2 lo, hi;
 };

@@ -3,6 +3,8 @@
 
 #include "preprocessing/codebook/codebook.hpp"
 
+#include <omp.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -224,6 +226,11 @@ CodebookParams resolve_codebook(CodebookParams params, size_t dim) {
     const bool turbo = params.quantizer == Quantizer::TurboQuant;
     const bool pq = params.quantizer == Quantizer::PQ || params.quantizer == Quantizer::OPQ;
     if (!turbo && !pq && params.quantizer != Quantizer::RaBitQ) throw std::invalid_argument("Unknown codebook quantizer");
+    if (params.layout != CodeLayout::PerNode) {
+        throw std::invalid_argument("A codebook here holds per-node codes; build per-edge codes with build_codebook and "
+                                    "the graph, for the CPU search");
+    }
+    if (params.threads < 0) throw std::invalid_argument("Codebook threads must be 0 (all) or positive");
     if (params.metric != Metric::L2 && params.metric != Metric::InnerProduct) {
         throw std::invalid_argument("Unknown codebook metric");
     }
@@ -244,9 +251,6 @@ CodebookParams resolve_codebook(CodebookParams params, size_t dim) {
                                         std::to_string(chunk) + " subspaces, at most the dimension");
         }
     }
-    if (params.quantizer == Quantizer::OPQ && !opq_available()) {
-        throw std::invalid_argument("OPQ codebooks need LAPACK and BLAS, which this build did not find");
-    }
     if (turbo && fht_length(dim) < 128) {
         throw std::invalid_argument("TurboQuant codebooks need a padded dimension of at least 128");
     }
@@ -258,6 +262,11 @@ std::vector<char> codebook_image(const Vectors& vectors, const CodebookParams& r
     const BaseRows base(vectors);
     base.check_finite();  // one NaN or infinity spoils the centroid and every code
     const CodebookParams params = resolve_codebook(requested, base.dim());
+    struct Threads {  // params.threads for this build, then the process's count again
+        int saved = omp_get_max_threads();
+        ~Threads() { omp_set_num_threads(saved); }
+    } threads;
+    if (params.threads > 0) omp_set_num_threads(params.threads);
     const bool ip = params.metric == Metric::InnerProduct;
     std::vector<char> image;
     if (params.quantizer == Quantizer::TurboQuant) image = tbm_image(base, params.bits, ip);

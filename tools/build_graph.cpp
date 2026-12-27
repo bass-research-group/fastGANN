@@ -31,6 +31,7 @@ int main(int argc, char** argv) {
     if (name == "cagra") builder = fastgann::GraphBuilder::CAGRA;
     const bool named = builder != fastgann::GraphBuilder::SymphonyQG || name == "symphonyqg";
     fastgann::GraphParams params;
+    params.builder = builder;
     int* const fields[] = {&params.degree, &params.ef, &params.iterations, &params.threads};
     size_t field = 0;
     for (int i = named ? 4 : 3; i < argc; ++i) {
@@ -54,7 +55,7 @@ int main(int argc, char** argv) {
     }
     try {
         fastgann::set_log_level(fastgann::LogLevel::info);
-        fastgann::build_graph(vectors, argv[2], builder, params);
+        fastgann::build_graph(vectors, argv[2], params);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
         return 1;

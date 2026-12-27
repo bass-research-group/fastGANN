@@ -26,9 +26,9 @@ using fastgann::Pruning;
 namespace {
 
 struct Options {
-    string mode, index, base, graph, codebook, query, gt, csv, ids;
+    string mode, base, graph, codebook, query, gt, csv, ids;
     optional<uint32_t> entry;
-    int k = 100, degree = 32, trials = 5;
+    int k = 100, trials = 5;
     vector<int> beams{128};
     Pruning pruning = Pruning::Estimate;
     float threshold = 1.0f;
@@ -46,13 +46,11 @@ int number(const string& arg, const string& value) {
 
 Options parse(int argc, char** argv) {
     Options o;
-    bool degree_set = false;
     for (int i = 1; i < argc; ++i) {
         const string arg = argv[i];
         if (++i == argc) throw invalid_argument("Missing value for " + arg);
         const string value = argv[i];
         if (arg == "-codes") o.mode = value;
-        else if (arg == "-qg") o.index = value;
         else if (arg == "-base") o.base = value;
         else if (arg == "-graph") o.graph = value;
         else if (arg == "-codebook") o.codebook = value;
@@ -76,26 +74,16 @@ Options parse(int argc, char** argv) {
             o.threshold_set = true;
         }
         else if (arg == "-threads") omp_set_num_threads(number(arg, value));
-        else if (arg == "-degree") {
-            o.degree = number(arg, value);
-            degree_set = true;
-        } else if (arg == "-beam") {
+        else if (arg == "-beam") {
             o.beams.clear();
             if (value.empty() || value.back() == ',') throw invalid_argument("Empty beam");
             istringstream items(value);
             for (string item; getline(items, item, ',');) o.beams.push_back(number(arg, item));
         } else throw invalid_argument("Unknown option " + arg);
     }
-    if (o.mode == "rabitq_edge" || o.mode == "pq_edge") {
-        if (o.index.empty() || o.degree % 32 != 0)
-            throw invalid_argument("Per-edge codes require -qg and a degree divisible by 32");
-        if (!o.base.empty() || !o.graph.empty() || !o.codebook.empty())
-            throw invalid_argument("Use -base, -graph and -codebook only with -codes rabitq_node");
-    } else if (o.mode == "rabitq_node") {
-        if (o.base.empty() || o.graph.empty() || o.codebook.empty())
-            throw invalid_argument("Per-node codes require -base, -graph and -codebook");
-        if (!o.index.empty() || degree_set) throw invalid_argument("Use -qg and -degree only with -codes rabitq_edge or pq_edge");
-    } else throw invalid_argument("Specify -codes rabitq_edge, pq_edge or rabitq_node");
+    if (o.mode != "rabitq_edge" && o.mode != "pq_edge" && o.mode != "rabitq_node")
+        throw invalid_argument("Specify -codes rabitq_edge, pq_edge or rabitq_node");
+    if (o.base.empty() || o.graph.empty() || o.codebook.empty()) throw invalid_argument("Missing -base, -graph or -codebook");
     if (o.query.empty() || o.gt.empty()) throw invalid_argument("Missing -query or -gt");
     if (*min_element(o.beams.begin(), o.beams.end()) < o.k) throw invalid_argument("Every beam must be at least k");
     if (o.pruning == Pruning::Ratio && (!o.threshold_set || o.threshold < 0 || o.threshold >= 1))
@@ -217,10 +205,10 @@ void run_ann_experiment(const Options& o, CpuIndex& index, const float* queries,
 
 int main(int argc, char** argv) {
     if (argc < 2 || string(argv[1]) == "--help") {
-        cout << "Usage: " << argv[0] << " -codes rabitq_edge -qg <SymphonyQG index> [-degree 32]\n"
-             << "   or: " << argv[0] << " -codes pq_edge -qg <EGPQ index> [-degree 32]\n"
-             << "   or: " << argv[0] << " -codes rabitq_node -base <fvecs> -graph <bin> -codebook <FGNODE01>\n"
-             << "All require -query <fvecs> -gt <ivecs> and accept [-entry <id>] [-k 100] [-beam 128,...]\n"
+        cout << "Usage: " << argv[0] << " -codes rabitq_node|rabitq_edge|pq_edge -base <fvecs> -graph <bin>\n"
+             << "  -codebook <FGNODE01 codebook, or a per-edge index: SymphonyQG's or EGPQ> -query <fvecs> -gt <ivecs>\n"
+             << "  -codes names the codes in the output; the codebook file decides how they load\n"
+             << "Options: [-entry <id>] [-k 100] [-beam 128,...]\n"
              << "  [-pruning estimate|tail|ratio|exact] [-threshold <tail multiplier or prune fraction>]\n"
              << "  [-threads <n>] [-trials 5] [-csv <path>] [-ids <prefix>]\n";
         return argc < 2;
@@ -237,10 +225,7 @@ int main(int argc, char** argv) {
             throw runtime_error("Queries, ground truth or k do not match");
 
         fastgann::Vectors base{.path = o.base};
-        CpuIndex index = o.mode == "rabitq_node"
-            ? CpuIndex::load_node(base, o.graph, o.codebook)
-            : CpuIndex::load_edge(o.index, o.mode == "pq_edge" ? fastgann::Quantizer::PQ : fastgann::Quantizer::RaBitQ,
-                                  dim_query, o.degree);
+        CpuIndex index = CpuIndex::load(base, o.graph, o.codebook);
         if (index.dim() != dim_query) throw runtime_error("Base and query dimensions do not match");
         if (o.entry) index.set_entry(*o.entry);
         run_ann_experiment(o, index, query_vectors, n_query, gt, dim_gt);
